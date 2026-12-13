@@ -1,0 +1,11 @@
+# Security and privacy
+
+This independent extension executes inside the OMP process. There is no extension sandbox. Install a reviewed, fixed directory from a trusted source; never link an untrusted checkout. Do not combine a global link with `-e`, or keep telemetry under a repository or a synced home directory. Distinct OMP profiles using the same OS home share the local aggregate store.
+
+`observe` returns no tool or model modifications. There is no approval handler, model call, network client or shell parsing. The only child process started by the extension is the current standalone OMP binary with `--version`. The extension uses built-in cryptography, SQLite and filesystem APIs. Model families and metrics are allowlisted; session and event keys are truncated digests, not encryption. Tool text is inspected in memory; no raw requests, paths, prompts, tool contents, arguments or exception strings are written by the extension. The host still manages its own transcript and logs. Dates, activity volumes and rare model families may identify somebody in a small team. Review the export before sharing it.
+
+Restrict access to `~/.omp-nav-lens` using the host account's normal protections. This is a local, unencrypted, per-user diagnostic, not secure multi-tenant storage. A failed store vetoes assist. If reports are damaged, disable the plugin and preserve the directory privately before diagnosing it. Never send that directory, session JSONL, a config dump or credentials with an issue.
+
+Redirected data roots are refused. On Windows the directory inherits the surrounding account ACL; the extension does not edit or certify that ACL. On POSIX a foreign-owned root or one accessible to group or other users is refused. The version check runs with a minimal environment in a fresh temporary directory. It does not delay telemetry shutdown.
+
+Use the [Security tab](https://github.com/narimanisakhanov-creator/omp-nav-lens/security) to report a vulnerability privately if the option is available. Otherwise, open an issue asking for a private contact channel without including details of the vulnerability. In a private report, include only the version, platform, mode, a redacted error code and a synthetic reproducer. Avoid public disclosure until coordinated.

@@ -1,0 +1,21 @@
+{
+  "name": "omp-nav-lens",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Measure OMP code navigation and optionally fold exact duplicate search results in model context.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/narimanisakhanov-creator/omp-nav-lens.git"
+  },
+  "homepage": "https://github.com/narimanisakhanov-creator/omp-nav-lens#readme",
+  "bugs": "https://github.com/narimanisakhanov-creator/omp-nav-lens/issues",
+  "type": "module",
+  "files": ["src/", "README.ru.md", "SECURITY.md", "CHANGELOG.md"],
+  "omp": { "extensions": ["./src/index.js"] },
+  "scripts": {
+    "test": "node --test test/projection.test.js test/transport.test.js test/stats.test.js test/store.test.js test/policy.test.js test/controller.test.js test/ui.test.js test/health.test.js test/permission.test.js",
+    "proof": "node --test --test-concurrency=1 test/omp.test.js test/lifecycle.test.js test/install.test.js test/automatic.test.js",
+    "bench": "node --test test/omp.test.js && node test/overhead.js"
+  }
+}

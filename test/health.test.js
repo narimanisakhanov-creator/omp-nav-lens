@@ -1,0 +1,64 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { checkVersion, healthLog } from '../src/health.js';
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+test('only an explicitly verified OMP version may use assist, not an upgrade or ambiguous stdout', () => {
+  assert.deepEqual(checkVersion('omp/19.6.0\r\n'), { version: '19.6.0', compatible: true });
+  assert.deepEqual(checkVersion('omp/19.6.1'), { version: '19.6.1', compatible: false });
+  assert.deepEqual(checkVersion('other/19.6.0 private'), { version: '?', compatible: false });
+});
+async function temporary(t) {
+  const dir = await mkdtemp(join(tmpdir(), 'nav-health-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+test('journal rejects a redirected root or ancestor before creating anything there', async t => {
+  const dir = await temporary(t);
+  const target = join(dir, 'target'), root = join(dir, 'root');
+  await mkdir(target, { mode: 0o700 });
+  await symlink(target, root, process.platform === 'win32' ? 'junction' : 'dir');
+  for (const path of [root, join(root, 'missing')]) {
+    await assert.rejects(healthLog(path, 'REPORT'));
+    assert.deepEqual(await readdir(target), []);
+  }
+});
+
+test('POSIX journal creates a private root but never changes existing permissions', { skip: process.platform === 'win32' }, async t => {
+  const root = join(await temporary(t), 'root');
+  await healthLog(root, 'BUSY');
+  assert.equal((await stat(root)).mode & 0o777, 0o700);
+  await chmod(root, 0o750);
+  await assert.rejects(healthLog(root, 'REPORT'));
+  assert.equal((await stat(root)).mode & 0o777, 0o750);
+  assert.deepEqual(JSON.parse(await readFile(join(root, 'health.json'))).map(row => row.code), ['BUSY']);
+});
+
+test('foreign, damaged or oversized journal files are left untouched', async t => {
+  const dir = await temporary(t), path = join(dir, 'health.json');
+  for (const data of ['{', '{}', '[]', 'x'.repeat(8192), '[{"at":"2026-01-01T00:00:00.000Z","code":"BUSY","other":"private"}]']) {
+    await writeFile(path, data);
+    await healthLog(dir, 'BUSY');
+    assert.equal(await readFile(path, 'utf8'), data);
+  }
+});
+
+test('concurrent updates in one process preserve all sanitized records', async t => {
+  const dir = await temporary(t);
+  await Promise.all(Array.from({ length: 8 }, () => healthLog(dir, '/private/path')));
+  assert.deepEqual(await readdir(dir), ['health.json']);
+  const rows = JSON.parse(await readFile(join(dir, 'health.json')));
+  assert.equal(rows.length, 8);
+  assert.ok(rows.every(row => row.code === 'STORAGE'));
+});
+
+test('technical journal is bounded, no raw error or external path can be exported', async t => {
+  const dir = await temporary(t);
+  for (let n = 0; n < 36; n++) await healthLog(dir, n % 2 ? 'HANDLER' : '/private/path');
+  const data = await readFile(join(dir, 'health.json'), 'utf8');
+  assert.doesNotMatch(data, /private/);
+  assert.equal(JSON.parse(data).length, 32);
+});

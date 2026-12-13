@@ -1,0 +1,11 @@
+node_modules/
+.codegraph/
+.omp/
+.omp-nav-lens/
+*.sqlite*
+*.tgz
+*.zip
+coverage/
+*.log
+.env*
+.DS_Store

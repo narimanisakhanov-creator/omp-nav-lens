@@ -1,0 +1,427 @@
+import { spawn, spawnSync } from 'node:child_process';
+import { hash } from 'node:crypto';
+import { once } from 'node:events';
+import { lstatSync } from 'node:fs';
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { createInterface } from 'node:readline';
+import { text } from 'node:stream/consumers';
+import { fileURLToPath } from 'node:url';
+import { isolated } from './discovery.js';
+
+const omp = process.platform === 'win32' ? 'omp.exe' : 'omp';
+const packageDir = resolve(process.env.NAV_LENS_PACKAGE || fileURLToPath(new URL('../', import.meta.url)));
+const provider = 'nav-lens-rig';
+const modelId = 'scripted';
+const tools = ['read', 'grep', 'bash', 'lsp', 'glob', 'eval', 'task'];
+
+async function fixtures(cwd, files) {
+  for (const [name, content] of Object.entries(files)) {
+    const path = resolve(cwd, name);
+    const rel = relative(cwd, path);
+    if (!rel || isAbsolute(name) || isAbsolute(rel) || rel === '..' || rel.startsWith(`..${sep}`) || name.includes(':')) {
+      throw new Error('Fixture must be relative to the test workspace');
+    }
+    let target = cwd;
+    for (const part of rel.split(sep)) {
+      target = join(target, part);
+      const entry = lstatSync(target, { throwIfNoEntry: false });
+      if (!entry) break;
+      if (entry.isSymbolicLink() || entry.isFile() && entry.nlink > 1) throw new Error('Fixture cannot overwrite links');
+    }
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, content);
+  }
+}
+
+async function workspace(root, cwd, { commands, config, withExtension }, baseUrl) {
+  // isolated verifies `omp config path` against the temporary HOME before any link.
+  const { home, options, cli } = await isolated(root);
+  options.cwd = cwd;
+  await mkdir(join(cwd, '.omp'), { recursive: true });
+  await writeFile(join(cwd, '.omp', 'config.yml'), '{}');
+  Object.assign(options.env, { PI_BUILD_URL: baseUrl, PI_GRAMMARS_URL: baseUrl, PI_DISABLE_LSPMUX: '1' });
+  const agent = join(home, '.omp', 'agent');
+  await writeFile(join(agent, 'config.yml'), JSON.stringify({
+    ...config,
+    tools: { commands, ...config.tools }, models: { ...config.models, offline: true },
+    mcp: { ...config.mcp, shared: false }, lsp: { ...config.lsp, shared: false },
+    enabledModels: [`${provider}/${modelId}`],
+  }));
+  await writeFile(join(agent, 'models.yml'), JSON.stringify({ providers: {
+    [provider]: { api: 'openai-completions', type: 'localai', auth: 'none', baseUrl,
+      models: [{ id: modelId, reasoning: false, contextWindow: 128000, maxTokens: 4096 }] },
+  } }));
+  if (withExtension === 'linked') {
+    const manifest = JSON.parse(await readFile(join(packageDir, 'package.json'), 'utf8'));
+    if (manifest.name !== 'omp-nav-lens' || !manifest.omp?.extensions?.includes('./src/index.js')) {
+      throw new Error('Not the expected Nav Lens package');
+    }
+    const link = join(home, '.omp', 'plugins', 'node_modules', manifest.name);
+    if (lstatSync(link, { throwIfNoEntry: false })) throw Error('Occupied link destination');
+    cli('plugin', 'link', packageDir);
+    if (await realpath(link) !== await realpath(packageDir)) throw new Error('Unexpected isolated plugin target');
+  }
+  return options;
+}
+
+async function countTokens(options, dialog) {
+  // Only test dialogs (first user onward), never the system prompt, schemas or full body.
+  const path = join(options.env.TEMP, 'dialog.json');
+  await writeFile(path, dialog, { mode: 0o600 });
+  const child = spawnSync(omp, ['toks', path, '--json'], { ...options, encoding: 'utf8', timeout: 30000 });
+  await rm(path);
+  if (child.error) throw child.error;
+  if (child.status !== 0) throw new Error('Offline tokenizer failed');
+  let result;
+  try { result = JSON.parse(child.stdout); } catch { throw new Error('Invalid offline tokenizer JSON'); }
+  if (result?.source?.kind !== 'file' || result.bytes !== dialog.length || !Array.isArray(result.encodings)) {
+    throw new Error('Tokenizer did not confirm the measured file');
+  }
+  const encodings = Object.fromEntries(result.encodings.map(({ name, tokens }) => {
+    if (typeof name !== 'string' || !Number.isSafeInteger(tokens) || tokens < 0) throw new Error('Invalid token count');
+    return [name, tokens];
+  }));
+  if (!encodings.o200k_base || Object.keys(encodings).length < 2) throw new Error('Missing offline tokenizers');
+  return encodings;
+}
+
+function scriptedProvider(observed, cwd, tokenize) {
+  const { requests, measurements } = observed;
+  let batches, next, callId = 0, compact = false, previous, previousPreamble, failure;
+  const pending = tokenize ? new Map() : undefined;
+  const server = createServer(async (req, res) => {
+    if (req.method !== 'POST' || req.url !== '/v1/chat/completions') {
+      res.writeHead(404).end();
+      return;
+    }
+    try {
+      const raw = await text(req);
+      const body = JSON.parse(raw);
+      if (body?.model !== modelId || !Array.isArray(body.messages) || (!compact && !batches)) {
+        res.writeHead(400).end();
+        return;
+      }
+      const auxiliary = compact || !body.tools?.length;
+      const start = body.messages.findIndex(m => m.role === 'user');
+      if ((!auxiliary && (start < 0 || next > batches.length)) || (auxiliary && tokenize)) {
+        res.writeHead(400).end();
+        return;
+      }
+      requests.push(body.messages.filter(m => m.role === 'tool'));
+      const payloadBytes = Buffer.byteLength(raw);
+      // Compaction may send separate summary instructions. Never store or tokenize them.
+      const hints = (raw.match(/Nav Lens: (?!exact duplicate)/gi) ?? []).length;
+      if (auxiliary) {
+        measurements.push({ auxiliary, payloadBytes, hints });
+      } else {
+        const messages = body.messages.slice(start);
+        if (tokenize && messages.some(m => m.role === 'system' || m.role === 'developer')) {
+          throw new Error('Unexpected privileged message inside benchmark dialog');
+        }
+        const dialog = Buffer.from(JSON.stringify(messages));
+        const dialogHash = hash('sha256', dialog);
+        let prefixBytes = 0;
+        // Adjacent serialized dialog prefix only; not a provider cache or a billing estimate.
+        const limit = previous ? Math.min(previous.length, dialog.length) : 0;
+        while (prefixBytes < limit && previous[prefixBytes] === dialog[prefixBytes]) prefixBytes++;
+        previous = dialog;
+        const measurement = { bytes: dialog.length, payloadBytes, prefixBytes, hints, dialogHash };
+        if (tokenize) {
+          // Conservative proxy: count a tools + pre-user preamble only if it matches in full.
+          // Only the digest survives the request; compare across modes without logging inputs.
+          const preamble = JSON.stringify([body.tools, body.messages.slice(0, start)]);
+          const digest = hash('sha256', preamble);
+          measurement.preambleHash = digest;
+          measurement.promptPrefixBytes = digest === previousPreamble ? Buffer.byteLength(preamble) + prefixBytes : 0;
+          previousPreamble = digest;
+        }
+        measurements.push(measurement);
+        pending?.set(dialogHash, dialog);
+        // Request received: the previous batch is complete and the next has not been dispatched.
+        if (batches[next]?.rpc === 'mutate') {
+          await fixtures(cwd, batches[next++].files);
+          observed.rpcResults.push({ rpc: 'mutate', success: true, data: undefined });
+        }
+      }
+      const batch = auxiliary ? 'Fixture summary complete.' : batches[next++];
+      const calls = Array.isArray(batch);
+      const delta = calls ? { tool_calls: batch } : { content: batch ?? 'Done.' };
+      const chunk = (delta, finish_reason) => `data: ${JSON.stringify({
+        id: `chatcmpl-${requests.length}`, object: 'chat.completion.chunk', model: modelId,
+        created: Math.floor(Date.now() / 1000), choices: [{ index: 0, delta, finish_reason }],
+      })}\n\n`;
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.end(chunk({ role: 'assistant', ...delta }, null) + chunk({}, calls ? 'tool_calls' : 'stop') + 'data: [DONE]\n\n');
+    } catch {
+      // Do not surface parse errors containing provider input.
+      failure = new Error('Rejected scripted provider input or fixture mutation');
+      res.writeHead(400).end();
+    }
+  });
+  return {
+    server,
+    begin(step) {
+      compact = step.rpc === 'compact';
+      next = 0;
+      if (!Array.isArray(step)) return;
+      batches = step.map(batch => {
+        if (typeof batch === 'string' || batch.rpc === 'mutate') return batch;
+        return batch.map(({ name, args }, index) => {
+          if (!tools.includes(name)) throw new Error('Tool outside the scenario allowlist');
+          return { index, id: `call_${++callId}`, type: 'function', function: { name, arguments: JSON.stringify(args) } };
+        });
+      });
+    },
+    end() {
+      if (failure) throw failure;
+      if (batches && next !== batches.length + 1) throw new Error('Incomplete scripted turn');
+      batches = null;
+      compact = false;
+    },
+    async finish(options, cache) {
+      if (!tokenize) return;
+      for (const m of measurements) {
+        if (!cache.has(m.dialogHash)) cache.set(m.dialogHash, await countTokens(options, pending.get(m.dialogHash)));
+        m.encodings = cache.get(m.dialogHash);
+        m.tokens = m.encodings.o200k_base;
+      }
+    },
+  };
+}
+
+async function rpc(options, { withExtension, commands, persistent, baseUrl, script, steps }, observed, session) {
+  const extension = withExtension === 'linked' ? [] : ['--no-extensions', ...(withExtension ? ['-e', packageDir] : [])];
+  const child = spawn(omp, [
+    '--mode', 'rpc', '--offline', `--model=${provider}/${modelId}`, ...extension, '--no-title',
+    ...(persistent ? [] : ['--no-session']), ...(session.resume ? [`--resume=${session.resume}`] : []),
+    '--no-context-files', '--no-skills', '--no-rules', '--only-mcp=__none__',
+    // OMP 19.6 pins explicitly named tools at top level, even with tools.commands enabled.
+    ...(commands ? [] : [`--tools=${tools.join(',')}`]),
+  ], { ...options, stdio: ['pipe', 'pipe', 'ignore'] });
+  const closed = new Promise(resolve => child.once('close', resolve));
+  let failure;
+  function fail(error) {
+    failure ??= error;
+    child.kill('SIGKILL');
+  }
+  child.once('error', fail);
+  child.stdin.once('error', fail);
+  const timer = setTimeout(() => fail(new Error('OMP RPC timed out')), 60000);
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  let sequence = 0;
+  async function waitFor(type, id) {
+    for (;;) {
+      const { value, done } = await lines.next();
+      if (done) throw failure ?? new Error(`OMP exited before ${type}`);
+      let frame;
+      try { frame = JSON.parse(value); } catch { throw new Error('Invalid RPC frame'); }
+      if (frame.type === 'tool_execution_end') observed.results.push(frame);
+      if (frame.type === 'extension_ui_request' && frame.method === 'notify') observed.notices.push(frame.message);
+      if (frame.type === 'extension_error' || frame.type === 'rpc_frame_error') throw new Error(frame.type);
+      if (frame.type === 'response' && !frame.success) throw new Error(`RPC ${frame.command} failed`);
+      if (frame.type === type && frame.id === id) return frame;
+    }
+  }
+  async function command(type, fields) {
+    const id = String(++sequence);
+    child.stdin.write(JSON.stringify({ ...fields, id, type }) + '\n');
+    return waitFor('response', id);
+  }
+  async function state() {
+    const { model, sessionId } = (await command('get_state')).data;
+    if (model.provider !== provider || model.id !== modelId || model.baseUrl !== baseUrl) {
+      throw new Error('OMP did not select the loopback model');
+    }
+    return sessionId;
+  }
+  async function control({ rpc, fields, files }) {
+    let data;
+    if (rpc === 'mutate') {
+      await fixtures(options.cwd, files);
+    } else if (rpc === 'remember') {
+      session.id = await state();
+      if (!session.id) throw new Error('Missing OMP session ID');
+      data = { sessionId: session.id };
+    } else if (rpc === 'restore') {
+      if (!session.id) throw new Error('No remembered session');
+      data = (await command('switch_session', { sessionId: session.id })).data;
+      if (await state() !== session.id) throw new Error('Wrong restored session');
+    } else if (['new_session', 'fork', 'compact', 'clear_context', 'set_auto_compaction'].includes(rpc)) {
+      data = (await command(rpc, fields)).data;
+      if (rpc === 'new_session' || rpc === 'fork') await state();
+    } else {
+      throw new Error('RPC step outside the scenario allowlist');
+    }
+    if (data?.cancelled) throw new Error(`RPC ${rpc} cancelled`);
+    observed.rpcResults.push({ rpc, success: true, data });
+  }
+  try {
+    await waitFor('ready');
+    const id = await state();
+    if (session.resume && id !== session.resume) throw new Error('Wrong resumed session');
+    for (const step of steps) {
+      script.begin(step);
+      const invoke = Array.isArray(step);
+      if (!invoke && typeof step !== 'string') {
+        await control(step);
+      } else {
+        const ack = await command('prompt', { message: invoke ? `Scenario ${++session.turn}` : step });
+        const result = ack.data?.agentInvoked === false ? ack.data : await waitFor('prompt_result', ack.id);
+        if (result.agentInvoked !== invoke || (result.status && result.status !== 'completed')) {
+          throw new Error(`Unexpected OMP prompt outcome (${result.status}, invoked=${result.agentInvoked})`);
+        }
+        if (result.sessionSettled === false) await waitFor('session_settled');
+      }
+      script.end();
+    }
+    const { messages } = (await command('get_messages')).data;
+    child.stdin.end();
+    const code = await closed;
+    if (failure) throw failure;
+    if (code !== 0) throw new Error(`OMP exited with code ${code}`);
+    return messages;
+  } finally {
+    clearTimeout(timer);
+    if (!child.stdin.writableEnded) child.kill('SIGKILL');
+    await closed;
+  }
+}
+
+async function execute(root, cwd, { withExtension = true, commands = false, config = {}, persistent = false,
+  readReport = false, steps, tokenize = false, disabled = false }, cache = new Map()) {
+  const observed = { requests: [], results: [], notices: [], measurements: [], rpcResults: [] };
+  const script = scriptedProvider(observed, cwd, tokenize);
+  const { server } = script;
+  try {
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const baseUrl = `http://127.0.0.1:${server.address().port}/v1`;
+    const options = await workspace(root, cwd, { commands, config, withExtension }, baseUrl);
+    if (disabled) options.env.NAV_LENS_DISABLED = '1';
+    const session = { turn: 0 };
+    const processSteps = part => rpc(options, { withExtension, commands, persistent, baseUrl, script, steps: part }, observed, session);
+    const restart = steps.findIndex(step => step.rpc === 'restart');
+    if (restart !== -1) {
+      if (!persistent) throw new Error('Restart requires a persistent isolated profile');
+      observed.beforeRestart = await processSteps(steps.slice(0, restart));
+      if (!session.id) throw new Error('Restart requires a remembered session');
+      session.resume = session.id;
+      observed.rpcResults.push({ rpc: 'restart', success: true, data: { sessionId: session.id } });
+    }
+    observed.messages = await processSteps(restart === -1 ? steps : steps.slice(restart + 1));
+    const dir = join(options.env.HOME, '.omp-nav-lens');
+    observed.reports = [];
+    if (lstatSync(dir, { throwIfNoEntry: false })) {
+      const entries = await readdir(dir, { recursive: true, withFileTypes: true });
+      observed.reports = entries.filter(entry => entry.isFile()).map(entry => relative(dir, join(entry.parentPath, entry.name))).sort();
+    }
+    if (readReport) {
+      if (!observed.reports.includes('nav-lens.sqlite')) throw new Error('Missing Nav Lens database after exit');
+      // Opening the store can repair a missed publication. Inspect the original output first.
+      for (const period of ['daily', 'weekly']) {
+        const file = observed.reports.findLast(name => name.startsWith(`${period}-`) && name.endsWith('.json'));
+        if (file) observed[period] = JSON.parse(await readFile(join(dir, file), 'utf8'));
+      }
+      const { openStore } = await import('../src/store.js');
+      const store = openStore(dir);
+      try { observed.report = await store.view('all'); } finally { await store.close(); }
+    }
+    await script.finish(options, cache);
+    return observed;
+  } finally {
+    server.close();
+    server.closeAllConnections();
+  }
+}
+
+// Trusted fixtures only: bash and the other tools execute in the real OMP runtime.
+export async function runScenario(options) {
+  const root = await mkdtemp(join(tmpdir(), 'nav-lens-'));
+  try {
+    const cwd = join(root, 'work');
+    await mkdir(cwd);
+    await fixtures(cwd, options.files ?? {});
+    return await execute(root, cwd, options);
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 5 });
+  }
+}
+
+// Independent scripts share a single controlled profile and a single SQLite file.
+export async function sharedSessions(scenarios) {
+  const root = await mkdtemp(join(tmpdir(), 'nav-shared-'));
+  const scripts = scenarios.map(() => {
+    const observed = { requests: [], results: [], notices: [], measurements: [], rpcResults: [] };
+    return { observed, script: scriptedProvider(observed, root, false) };
+  });
+  const server = createServer((req, res) => {
+    const route = /^\/(\d+)(\/v1\/chat\/completions)$/.exec(req.url);
+    const item = route && scripts[Number(route[1])];
+    if (!item) return res.writeHead(404).end();
+    req.url = route[2];
+    item.script.server.emit('request', req, res);
+  });
+  try {
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const options = await workspace(root, join(root, 'work'), { withExtension: 'linked', commands: false, config: {} }, `${base}/0/v1`);
+    const profiles = await Promise.all(scenarios.map(async ({ files }, index) => {
+      const cwd = join(root, `work-${index}`);
+      await mkdir(cwd);
+      const agent = join(root, `agent-${index}`);
+      await mkdir(agent);
+      const original = join(options.env.HOME, '.omp', 'agent');
+      const catalog = JSON.parse(await readFile(join(original, 'models.yml'), 'utf8'));
+      const url = `${base}/${index}/v1`;
+      catalog.providers[provider].baseUrl = url;
+      await writeFile(join(agent, 'models.yml'), JSON.stringify(catalog));
+      await writeFile(join(agent, 'config.yml'), await readFile(join(original, 'config.yml')));
+      await fixtures(cwd, { ...files, '.omp/config.yml': '{}' });
+      return { cwd, env: { ...options.env, PI_CODING_AGENT_DIR: agent }, url };
+    }));
+    const results = await Promise.allSettled(profiles.map(({ cwd, env, url }, index) => {
+      const { script, observed } = scripts[index];
+      return rpc({ cwd, env, windowsHide: true }, { withExtension: 'linked', baseUrl: url, script,
+        steps: scenarios[index].steps }, observed, { turn: 0 });
+    }));
+    for (const result of results) if (result.status === 'rejected') throw result.reason;
+    const dir = join(options.env.HOME, '.omp-nav-lens');
+    const names = await readdir(dir);
+    const read = async prefix => JSON.parse(await readFile(join(dir, names.find(n => n.startsWith(prefix))), 'utf8'));
+    const daily = await read('daily-'), weekly = await read('weekly-');
+    const { openStore } = await import('../src/store.js');
+    const store = openStore(dir);
+    try { return { daily, weekly, report: await store.view('all'), runs: scripts.map(s => s.observed) }; }
+    finally { await store.close(); }
+  } finally {
+    server.close(); server.closeAllConnections();
+    await rm(root, { recursive: true, force: true, maxRetries: 5 });
+  }
+}
+
+// Reuse only the read-only fixture cwd (OMP may include it in the first user reminder).
+// Each run still gets a fresh OMP process, HOME, provider, session and extension store.
+export async function compareScenarios({ files, steps, extraSteps }) {
+  const root = await mkdtemp(join(tmpdir(), 'nav-lens-'));
+  try {
+    const cwd = join(root, 'work');
+    await mkdir(cwd);
+    await fixtures(cwd, files);
+    const cache = new Map();
+    const run = (mode, script) => execute(join(root, mode), cwd, {
+      withExtension: mode !== 'baseline', steps: script, tokenize: true,
+    }, cache);
+    const baseline = await run('baseline', steps);
+    const observe = await run('observe', [...steps, '/nav-lens']);
+    const assist = await run('assist', ['/nav-lens assist', ...steps, '/nav-lens']);
+    const runs = { baseline, observe, assist };
+    if (extraSteps) runs.extra = await run('extra', ['/nav-lens assist', ...extraSteps]);
+    return runs;
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 5 });
+  }
+}
