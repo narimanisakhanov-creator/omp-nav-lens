@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { checkVersion, healthLog } from '../src/health.js';
+import { execFileSync } from 'node:child_process';
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 test('only an explicitly verified OMP version may use assist, not an upgrade or ambiguous stdout', () => {
   assert.deepEqual(checkVersion('omp/19.6.0\r\n'), { version: '19.6.0', compatible: true });
@@ -16,6 +17,19 @@ async function temporary(t) {
   return dir;
 }
 
+test('Windows short names preserve access to the same journal', { skip: process.platform !== 'win32' }, async t => {
+  const dir = await temporary(t);
+  const short = execFileSync(process.env.ComSpec, ['/d', '/u', '/c', 'for %I in (.) do @echo %~sI'], {
+    cwd: dir, encoding: 'utf16le', windowsVerbatimArguments: true, windowsHide: true,
+  }).trim();
+  if (basename(short).toLowerCase() === basename(dir).toLowerCase()) return t.skip('8.3 names disabled');
+  const alias = join(dirname(dir), basename(short));
+  await healthLog(join(alias, 'child'), 'BUSY');
+  await healthLog(join(dir, 'child'), 'REPORT');
+  const rows = JSON.parse(await readFile(join(dir, 'child', 'health.json')));
+  assert.deepEqual(rows.map(row => row.code), ['BUSY', 'REPORT']);
+});
+
 test('journal rejects a redirected root or ancestor before creating anything there', async t => {
   const dir = await temporary(t);
   const target = join(dir, 'target'), root = join(dir, 'root');
@@ -25,6 +39,11 @@ test('journal rejects a redirected root or ancestor before creating anything the
     await assert.rejects(healthLog(path, 'REPORT'));
     assert.deepEqual(await readdir(target), []);
   }
+  // A leaf below a junction has the same file ID as the resolved leaf.
+  // Checking only its identity would allow a redirected ancestor.
+  await mkdir(join(target, 'existing'), { mode: 0o700 });
+  await assert.rejects(healthLog(join(root, 'existing'), 'REPORT'));
+  assert.deepEqual(await readdir(join(target, 'existing')), []);
 });
 
 test('POSIX journal creates a private root but never changes existing permissions', { skip: process.platform === 'win32' }, async t => {

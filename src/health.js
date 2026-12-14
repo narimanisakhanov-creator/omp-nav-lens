@@ -32,6 +32,23 @@ async function probeVersion() {
   } finally { await rmdir(cwd); }
 }
 
+// Windows TEMP may contain 8.3 aliases that realpath expands. Check every
+// differing prefix without following its last component: a child of a junction
+// alone would have the same file ID on both sides.
+async function verifyPath(path, canonical) {
+  while (relative(path, canonical)) {
+    if (process.platform !== 'win32' || dirname(path) === path || dirname(canonical) === canonical) {
+      throw new Error('STORAGE');
+    }
+    const a = await lstat(path, { bigint: true });
+    const b = await lstat(canonical, { bigint: true });
+    if (!a.isDirectory() || a.isSymbolicLink() || !b.isDirectory() || b.isSymbolicLink() ||
+        !a.ino || a.ino !== b.ino || a.dev !== b.dev) throw new Error('STORAGE');
+    path = dirname(path);
+    canonical = dirname(canonical);
+  }
+}
+
 // Validate the existing prefix before creating missing directories through it.
 async function directory(path) {
   let info;
@@ -43,7 +60,8 @@ async function directory(path) {
     }
     info = await lstat(path);
   }
-  if (!info.isDirectory() || info.isSymbolicLink() || relative(path, await realpath(path))) throw new Error('STORAGE');
+  if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('STORAGE');
+  await verifyPath(path, await realpath(path));
   return info;
 }
 
