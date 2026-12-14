@@ -26,7 +26,7 @@ test('official link → discovery without -e → disable → re-enable; no comma
   const actions = ['status', 'health', 'today', 'week', 'report', 'export', 'off', 'observe', 'reset'];
   const { notices } = await inspect(options, true, actions);
   assert.match(notices[0], /observe/);
-  assert.match(notices[1], /19\.6\.0/);
+  assert.match(notices[1], /19\.6\.[01]/);
   assert.match(notices[6], /off/);
   assert.match(notices[7], /observe/);
   const report = JSON.parse(await readFile(join(dir, 'export.json'), 'utf8'));

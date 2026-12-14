@@ -1,6 +1,6 @@
 {
   "name": "omp-nav-lens",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "Measure OMP code navigation and optionally fold exact duplicate search results in model context.",
   "license": "MIT",
@@ -11,6 +11,8 @@
   "homepage": "https://github.com/narimanisakhanov-creator/omp-nav-lens#readme",
   "bugs": "https://github.com/narimanisakhanov-creator/omp-nav-lens/issues",
   "type": "module",
+  "peerDependencies": { "@oh-my-pi/pi-coding-agent": "19.6.0 || 19.6.1" },
+  "peerDependenciesMeta": { "@oh-my-pi/pi-coding-agent": { "optional": true } },
   "files": ["src/", "README.ru.md", "SECURITY.md", "CHANGELOG.md"],
   "omp": { "extensions": ["./src/index.js"] },
   "scripts": {

@@ -8,7 +8,8 @@ import { basename, dirname, join } from 'node:path';
 
 test('only an explicitly verified OMP version may use assist, not an upgrade or ambiguous stdout', () => {
   assert.deepEqual(checkVersion('omp/19.6.0\r\n'), { version: '19.6.0', compatible: true });
-  assert.deepEqual(checkVersion('omp/19.6.1'), { version: '19.6.1', compatible: false });
+  assert.deepEqual(checkVersion('omp/19.6.1'), { version: '19.6.1', compatible: true });
+  assert.deepEqual(checkVersion('omp/19.6.2'), { version: '19.6.2', compatible: false });
   assert.deepEqual(checkVersion('other/19.6.0 private'), { version: '?', compatible: false });
 });
 async function temporary(t) {

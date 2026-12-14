@@ -8,9 +8,10 @@ import { randomUUID } from 'node:crypto';
 const codes = new Set(['INVALID', 'BUSY', 'LIMIT', 'STORAGE', 'REPORT', 'HANDLER', 'VERSION', 'INCOMPATIBLE', 'QUEUE']);
 export const safeCode = code => codes.has(code) ? code : 'STORAGE';
 
+const supported = new Set(['19.6.0', '19.6.1']);
 export function checkVersion(stdout) {
   const version = /^omp\/(\d{1,4}\.\d{1,4}\.\d{1,4})$/.exec(stdout.trim())?.[1] ?? '?';
-  return { version, compatible: version === '19.6.0' };
+  return { version, compatible: supported.has(version) };
 }
 
 // Probe only the actual standalone host, never a project executable found on PATH.

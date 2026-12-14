@@ -6,13 +6,13 @@ Nav Lens measures code navigation locally. It starts in **observe**: no tool blo
 
 ## Install on Windows
 
-Download `omp-nav-lens-0.2.0.tgz` and `SHA256SUMS` from [GitHub Releases](https://github.com/narimanisakhanov-creator/omp-nav-lens/releases/tag/v0.2.0). In PowerShell, compare `Get-FileHash .\omp-nav-lens-0.2.0.tgz -Algorithm SHA256` with the matching line in `SHA256SUMS` before extracting. For tests and development use `omp-nav-lens-0.2.0-source.zip` from the same release.
+Download `omp-nav-lens-0.2.1.tgz` and `SHA256SUMS` from [GitHub Releases](https://github.com/narimanisakhanov-creator/omp-nav-lens/releases/tag/v0.2.1). In PowerShell, compare `Get-FileHash .\omp-nav-lens-0.2.1.tgz -Algorithm SHA256` with the matching line in `SHA256SUMS` before extracting. For tests and development use `omp-nav-lens-0.2.1-source.zip` from the same release.
 
-Use standalone OMP 19.6.0. No third-party dependencies, web server, scheduler or account required. For a one-off trial, run `omp -e .` from a reviewed source directory **before** linking. For a package, extract the `.tgz` into an empty permanent directory with `tar -xzf omp-nav-lens-0.2.0.tgz`, then enter `package`. For a source ZIP, enter the extracted project root. Check that `package.json` and `src/index.js` are present.
+Use standalone OMP 19.6.0 or 19.6.1. No third-party dependencies, web server, scheduler or account required. For a one-off trial, run `omp -e .` from a reviewed source directory **before** linking. For a package, extract the `.tgz` into an empty permanent directory with `tar -xzf omp-nav-lens-0.2.1.tgz`, then enter `package`. For a source ZIP, enter the extracted project root. Check that `package.json` and `src/index.js` are present.
 
 1. Run `omp --version` and `omp plugin list`. Check `/nav-lens` is not already registered. Verify the actual destination `~/.omp/plugins/node_modules/omp-nav-lens` in the active profile is absent, including broken links: `plugin list` alone cannot detect an orphan. **Link replaces existing targets.** Do not link two copies or use `-e` after linking.
 2. In that directory run `omp plugin link .`. This is a per-user link (a junction on Windows), not a copy. Do not edit the installed directory in place.
-3. Open a new OMP terminal, including in Orca. Run `/nav-lens health` and `/nav-lens`. Expect `19.6.0`, working monitoring and `observe`. Nothing has to stay running between sessions. A host launched with `--no-extensions` or `--no-tools` will not discover the link. ACP clients may not surface `notify`; use OMP's terminal for commands.
+3. Open a new OMP terminal, including in Orca. Run `/nav-lens health` and `/nav-lens`. Expect `19.6.0` or `19.6.1`, working monitoring and `observe`. Nothing has to stay running between sessions. A host launched with `--no-extensions` or `--no-tools` will not discover the link. ACP clients may not surface `notify`; use OMP's terminal for commands.
 4. Disable with `omp plugin disable omp-nav-lens`; re-enable with `omp plugin enable omp-nav-lens`. Verify in a **fresh process**. Unlink with `omp plugin uninstall omp-nav-lens`. This does not request deletion of local measurements. Only remove the data directory separately after preserving anything needed. Do not replace a shared plugin lockfile to roll back one plugin.
 
 ## Commands

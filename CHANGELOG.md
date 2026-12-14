@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1 — 2026-12-15
+
+- Added OMP 19.6.1 to the verified host range alongside 19.6.0 and declared the supported OMP peer range in package metadata.
+
 ## 0.2.0 — 2026-12-14
 
 First public release, under the MIT license.

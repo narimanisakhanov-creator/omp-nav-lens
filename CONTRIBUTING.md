@@ -4,7 +4,7 @@ Contributions are welcome under the [MIT license](LICENSE). Open a focused pull 
 
 ## Development
 
-Use Node.js 24.14+ or 26 and OMP 19.6.0. No dependency installation, package scripts on install, or API keys are needed. Start with `npm test` and the loopback tests in `npm run proof`. Enable the optional language checks only with installed servers (see the README). `npm run bench` exercises controlled prompts, then measures handler latency, process memory and on-disk bytes. Never run tests from untrusted sources: a scripted OMP tool can really execute. Keep extraction of telemetry allowlisted, bounded and independent of approvals. Add domain and real RPC regression coverage, including cases with nothing to save. Do not use a paid provider for fixtures.
+Use Node.js 24.14+ or 26 and OMP 19.6.0 or 19.6.1. No dependency installation, package scripts on install, or API keys are needed. Start with `npm test` and the loopback tests in `npm run proof`. Enable the optional language checks only with installed servers (see the README). `npm run bench` exercises controlled prompts, then measures handler latency, process memory and on-disk bytes. Never run tests from untrusted sources: a scripted OMP tool can really execute. Keep extraction of telemetry allowlisted, bounded and independent of approvals. Add domain and real RPC regression coverage, including cases with nothing to save. Do not use a paid provider for fixtures.
 
 ## Release checklist
 
