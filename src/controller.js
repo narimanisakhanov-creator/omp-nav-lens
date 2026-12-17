@@ -167,7 +167,7 @@ export function controller({ dir, host, retention, disabled, activeTools }) {
       if (assist && snapshot.folded && !error) return { messages: view.messages };
     } catch { handlerError(ctx); }
   }
-  async function command(request, ctx) {
+  async function command(request, ctx, language = 'ru') {
     let action = request === 'doctor' ? 'health' : request;
     const change = modes.includes(action) || action === 'reset';
     const token = change ? ++generation : generation;
@@ -188,7 +188,7 @@ export function controller({ dir, host, retention, disabled, activeTools }) {
         if (action === 'export' && token === generation) exported = await store.exportReport();
       } catch (e) { fault(e?.code); }
     }
-    const decision = assess(week ?? {});
+    const decision = assess(week ?? {}, language);
     if (decision.regression && mode === 'assist') mode = 'observe';
     if (token === generation && !stopped && !disabled) {
       if (action === 'reset') reset(false);
@@ -205,7 +205,7 @@ export function controller({ dir, host, retention, disabled, activeTools }) {
     }
     if (change) action = 'status';
     if (!actions.includes(action)) action = 'help';
-    return { action, mode, totals, snapshot, decision, report, exported, error: warning ?? error,
+    return { action, language, mode, totals, snapshot, decision, report, exported, error: warning ?? error,
       disabled, version: checked?.version ?? '?', lastCheck };
   }
   async function close() {

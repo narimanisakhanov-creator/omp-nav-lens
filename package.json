@@ -1,6 +1,6 @@
 {
   "name": "omp-nav-lens",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "private": true,
   "description": "Measure OMP code navigation and optionally fold exact duplicate search results in model context.",
   "license": "MIT",
@@ -11,13 +11,16 @@
   "homepage": "https://github.com/narimanisakhanov-creator/omp-nav-lens#readme",
   "bugs": "https://github.com/narimanisakhanov-creator/omp-nav-lens/issues",
   "type": "module",
-  "peerDependencies": { "@oh-my-pi/pi-coding-agent": "19.6.0 || 19.6.1" },
+  "peerDependencies": { "@oh-my-pi/pi-coding-agent": "19.6.0 || 19.6.1 || 19.7.1" },
   "peerDependenciesMeta": { "@oh-my-pi/pi-coding-agent": { "optional": true } },
-  "files": ["src/", "README.ru.md", "SECURITY.md", "CHANGELOG.md"],
+  "files": ["src/", "assets/banner.svg", "assets/logo.svg", "assets/demo.gif", "assets/report.png", "README.ru.md", "SECURITY.md", "CHANGELOG.md"],
   "omp": { "extensions": ["./src/index.js"] },
   "scripts": {
     "test": "node --test test/projection.test.js test/transport.test.js test/stats.test.js test/store.test.js test/policy.test.js test/controller.test.js test/ui.test.js test/health.test.js test/permission.test.js",
     "proof": "node --test --test-concurrency=1 test/omp.test.js test/lifecycle.test.js test/install.test.js test/automatic.test.js",
-    "bench": "node --test test/omp.test.js && node test/overhead.js"
+    "bench": "node --test test/omp.test.js && node test/overhead.js",
+    "proof:published": "node test/marketplace.js --published",
+    "proof:package": "python scripts/release.py --proof",
+    "release:build": "python scripts/release.py --build"
   }
 }

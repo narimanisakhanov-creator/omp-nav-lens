@@ -26,7 +26,8 @@ test('official link → discovery without -e → disable → re-enable; no comma
   const actions = ['status', 'health', 'today', 'week', 'report', 'export', 'off', 'observe', 'reset'];
   const { notices } = await inspect(options, true, actions);
   assert.match(notices[0], /observe/);
-  assert.match(notices[1], /19\.6\.[01]/);
+  assert.ok(notices[1].includes(`OMP ${cli('--version').replace(/^omp\//, '')} ·`));
+  assert.match(notices[1], /Мониторинг: работает/);
   assert.match(notices[6], /off/);
   assert.match(notices[7], /observe/);
   const report = JSON.parse(await readFile(join(dir, 'export.json'), 'utf8'));
@@ -43,6 +44,20 @@ test('official link → discovery without -e → disable → re-enable; no comma
   await inspect(options, false);
   assert.deepEqual(await readFile(join(source, 'src', 'index.js')), original);
   assert.deepEqual(JSON.parse(await readFile(join(dir, 'export.json'), 'utf8')), report);
+});
+test('English host and live language changes keep the same mode, commands and report', async t => {
+  const { options } = await profile(t);
+  options.env.LC_ALL = 'ru_RU.UTF-8';
+  options.env.NAV_LENS_LANG = 'en';
+  const { notices } = await inspect(options, true, ['health', 'assist', 'ru', 'en', 'help', 'report', 'export']);
+  assert.match(notices[0], /Monitoring: active/);
+  assert.match(notices[1], /Nav Lens · assist · current session/);
+  assert.match(notices[2], /Nav Lens · assist · текущая сессия/);
+  assert.match(notices[3], /Nav Lens · assist · current session/);
+  assert.match(notices[4], /\/nav-lens ru/);
+  assert.match(notices[5], /No data/);
+  assert.match(notices[6], /~\/\.omp-nav-lens\/export.json/);
+  for (const i of [0, 1, 3, 4, 5, 6]) assert.doesNotMatch(notices[i], /[а-яё]|undefined/iu);
 });
 test('damaged database stays intact; failure is observable and does not block OMP', async t => {
   const { options, dir } = await profile(t);

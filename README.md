@@ -1,14 +1,27 @@
 # <img src="assets/logo.svg" alt="" width="32" height="32"> OMP Nav Lens
 
-[Русский](README.ru.md) · [Demo](#demo) · Independent, unofficial extension for Oh My Pi. Not affiliated with OMP or Orca. The command UI is in Russian.
+[Русский](README.ru.md) · [Install on Windows](#install-on-windows) · [Demo](#demo) · [Commands](#commands) · Independent extension for Oh My Pi. Not affiliated with OMP or Orca.
 
 [![Nav Lens: a magnifier highlights a repeated line of code](assets/banner.svg)](#demo)
 
-Nav Lens measures code navigation locally. It starts in **observe**: no tool blocking, extra model instructions or history changes. A manually selected **assist** can replace a later, complete duplicate code search with a short marker in the outgoing context. It does not prevent the search itself. It cannot certify task quality or cash savings.
+**Did OMP send the same search result twice?** Run `/nav-lens report` after navigating code. See successful calls, errors, exact `grep` duplicates and the difference between bytes you *could* fold and bytes you *did* fold. Measurements stay local.
+
+**First run (0.3.0):** [install one copy](#install-on-windows), restart OMP, then enter `/nav-lens en` and `/nav-lens health`. Expect **`observe` · Monitoring: active**. No earlier history is imported. A fresh report can be empty.
+
+`observe` never changes the model input. Opt-in `assist` replaces only a later eligible duplicate with a short marker in outgoing context. Both searches still run. OMP keeps the full history. No tool blocking, extra model instructions or claims about task quality or cash savings.
 
 ## Demo
 
-Two searches for `lookUpPrice` with a two-line read in between returned identical results. Nav Lens found **one exact duplicate**: 1,294 bytes could be folded. In `observe`, it folded **0 bytes**.
+**A real code question: when does `assist` revert to `observe`?** In two separate OMP 19.7.1 profiles we searched for `mode` in [Nav Lens's own controller](https://github.com/narimanisakhanov-creator/omp-nav-lens/blob/14b99a39f55c35184bc870a7494a51197c16eecb/src/controller.js), read the policy and controller lines 190–211, then repeated the search to review the transitions. The complete result had 23 matches and occupied 1,759 bytes. A 68-byte marker leaves 1,691 bytes of potential reduction.
+
+| Mode | Successful calls | Direct text | Exact duplicates | Could fold | Folded |
+|---|---:|---:|---:|---:|---:|
+| `observe` | 4 | 5,624 B | 1 | 1,691 B | 0 B |
+| `assist` | 4 | 5,624 B | 1 | 1,691 B | 1,691 B |
+
+Controlled replay with Nav Lens 0.3.0 and actual OMP tools on public Git source, a scripted loopback provider and no live model or private history. The repeated query was deliberate; this measures neither the natural frequency of duplicates nor billing.
+
+**The animation below is a separate synthetic example.** Two searches for `lookUpPrice` with a two-line read between them yielded one duplicate: 1,294 bytes could be folded, 0 were folded.
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="assets/report.png">
@@ -22,14 +35,42 @@ Source: Nav Lens 0.2.1 on OMP 19.6.1, in an isolated profile. An in-process scri
 
 ## Install on Windows
 
-Download `omp-nav-lens-0.2.1.tgz` and `SHA256SUMS` from [GitHub Releases](https://github.com/narimanisakhanov-creator/omp-nav-lens/releases/tag/v0.2.1). In PowerShell, compare `Get-FileHash .\omp-nav-lens-0.2.1.tgz -Algorithm SHA256` with the matching line in `SHA256SUMS` before extracting. For tests and development use `omp-nav-lens-0.2.1-source.zip` from the same release.
+**Choose one route.** Check `omp --version`, `omp plugin list` and the command list first. Never combine Marketplace, `plugin link` and `-e`. Nav Lens 0.3.0 supports standalone OMP **19.7.1** (tested on Windows) and retains the previously verified 19.6.0 and 19.6.1. No other versions are inferred. No third-party runtime dependencies, web server or separate account required.
 
-Use standalone OMP 19.6.0 or 19.6.1. No third-party dependencies, web server, scheduler or account required. For a one-off trial, run `omp -e .` from a reviewed source directory **before** linking. For a package, extract the `.tgz` into an empty permanent directory with `tar -xzf omp-nav-lens-0.2.1.tgz`, then enter `package`. For a source ZIP, enter the extracted project root. Check that `package.json` and `src/index.js` are present.
+### Manual install or update
+
+Download the `.tgz` and `SHA256SUMS` from the **same** [GitHub release](https://github.com/narimanisakhanov-creator/omp-nav-lens/releases/latest). If the latest release is still [0.2.1](https://github.com/narimanisakhanov-creator/omp-nav-lens/releases/tag/v0.2.1), use it with 19.6.0 or 19.6.1 only; its commands are Russian. For 19.7.1 and English, use the reviewed 0.3.0 source directory or its package once published. Example for 0.2.1; substitute the downloaded filename:
+
+```powershell
+Get-FileHash .\omp-nav-lens-0.2.1.tgz -Algorithm SHA256
+```
+
+Compare the hash against the matching line in `SHA256SUMS` **before** extracting. In an empty permanent directory run `tar -xzf omp-nav-lens-0.2.1.tgz`, then enter `package`. For development, verify the `-source.zip` instead and open its extracted root. Check that `package.json` and `src/index.js` exist. For a one-off trial run `omp -e .` there **before** linking.
 
 1. Run `omp --version` and `omp plugin list`. Check `/nav-lens` is not already registered. Verify the actual destination `~/.omp/plugins/node_modules/omp-nav-lens` in the active profile is absent, including broken links: `plugin list` alone cannot detect an orphan. **Link replaces existing targets.** Do not link two copies or use `-e` after linking.
 2. In that directory run `omp plugin link .`. This is a per-user link (a junction on Windows), not a copy. Do not edit the installed directory in place.
-3. Open a new OMP terminal, including in Orca. Run `/nav-lens health` and `/nav-lens`. Expect `19.6.0` or `19.6.1`, working monitoring and `observe`. Nothing has to stay running between sessions. A host launched with `--no-extensions` or `--no-tools` will not discover the link. ACP clients may not surface `notify`; use OMP's terminal for commands.
+3. Open a new OMP terminal, including in Orca. Run `/nav-lens health` and `/nav-lens`. Expect the supported host version, active monitoring and `observe`. Nothing has to stay running between sessions. A host launched with `--no-extensions` or `--no-tools` will not discover the link. ACP clients may not surface `notify`; use OMP's terminal for commands.
 4. Disable with `omp plugin disable omp-nav-lens`; re-enable with `omp plugin enable omp-nav-lens`. Verify in a **fresh process**. Unlink with `omp plugin uninstall omp-nav-lens`. This does not request deletion of local measurements. Only remove the data directory separately after preserving anything needed. Do not replace a shared plugin lockfile to roll back one plugin.
+
+To update or switch routes, verify the new download first. Close OMP, remove **only your own** link with `omp plugin uninstall omp-nav-lens`, check that the target is absent, then link the new directory or install from Marketplace. Keep the previous directory for rollback.
+
+### OMP Marketplace · Nav Lens 0.3.0 or newer
+
+Use standalone **OMP 19.7.1** for this route. Check that the [latest release](https://github.com/narimanisakhanov-creator/omp-nav-lens/releases/latest) actually includes `marketplace.json`. If not, use the manual instructions above. The catalog points at a version tag and the full reviewed GitHub commit SHA, not `main`. Review both before installing.
+
+```sh
+omp plugin marketplace add https://github.com/narimanisakhanov-creator/omp-nav-lens/releases/latest/download/marketplace.json
+omp plugin install omp-nav-lens@omp-nav-lens
+```
+
+**Update an existing Marketplace install** rather than adding the catalog again:
+
+```sh
+omp plugin marketplace update omp-nav-lens
+omp plugin upgrade omp-nav-lens@omp-nav-lens --scope user
+```
+
+Restart OMP after either operation. Run `/nav-lens en`, then `/nav-lens health`: expect `observe`, `OMP 19.7.1` and `Monitoring: active`. To remove this user install: `omp plugin uninstall omp-nav-lens@omp-nav-lens --scope user`, then `omp plugin marketplace remove omp-nav-lens`. This does not erase local measurements.
 
 ## Commands
 
@@ -41,6 +82,9 @@ Use standalone OMP 19.6.0 or 19.6.1. No third-party dependencies, web server, sc
 | `export` | Replace the local, aggregate-only `export.json`; no upload |
 | `observe`, `assist`, `off` | Passive, opt-in folding or pause in this binding |
 | `reset`, `help` | Clear live counters only or show help |
+| `en`, `ru` | Switch command messages in this OMP instance and show status without changing mode |
+
+From 0.3.0, `NAV_LENS_LANG=en` or `NAV_LENS_LANG=ru` before launch sets the initial language. Otherwise Nav Lens follows `LC_ALL`, `LC_MESSAGES`, `LANG`, then the system locale (Russian for `ru`, English otherwise). The command list description uses the startup language. No language preference is written to disk; stored JSON retains its existing schema and Russian decision reason.
 
 `off` is not a global preference: subagent factories are independent. Set `NAV_LENS_DISABLED=1` before launching OMP to prevent all Nav Lens storage and processing in that process and inheriting children, or disable the plugin. `NAV_LENS_RETENTION_DAYS` accepts 1–365, default 30. Use the same retention across processes sharing the home; a shorter window prunes earlier. The store is **per OS home**, not per OMP profile.
 

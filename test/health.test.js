@@ -10,6 +10,8 @@ test('only an explicitly verified OMP version may use assist, not an upgrade or 
   assert.deepEqual(checkVersion('omp/19.6.0\r\n'), { version: '19.6.0', compatible: true });
   assert.deepEqual(checkVersion('omp/19.6.1'), { version: '19.6.1', compatible: true });
   assert.deepEqual(checkVersion('omp/19.6.2'), { version: '19.6.2', compatible: false });
+  assert.deepEqual(checkVersion('omp/19.7.1'), { version: '19.7.1', compatible: true });
+  assert.deepEqual(checkVersion('omp/19.7.0'), { version: '19.7.0', compatible: false });
   assert.deepEqual(checkVersion('other/19.6.0 private'), { version: '?', compatible: false });
 });
 async function temporary(t) {

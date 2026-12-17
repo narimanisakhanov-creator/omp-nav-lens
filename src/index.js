@@ -23,16 +23,24 @@ export default function navLens(pi) {
   pi.on('context', (event, ctx) => app.context(event.messages, ctx));
   pi.on('agent_end', () => { app.flush(); });
   pi.on('session_shutdown', () => app.close());
+  const { NAV_LENS_LANG, LC_ALL, LC_MESSAGES, LANG } = process.env;
+  const locale = NAV_LENS_LANG || LC_ALL || LC_MESSAGES || LANG || Intl.DateTimeFormat().resolvedOptions().locale;
+  let language = /^ru(?:$|[-_.])/i.test(locale) ? 'ru' : 'en';
   pi.registerCommand('nav-lens', {
-    description: 'Навигация по коду: статистика, состояние и режимы',
+    description: language === 'ru' ? 'Навигация по коду: статистика, состояние и режимы' : 'Code navigation: statistics, health and modes',
     handler: async (args, ctx) => {
-      const action = args.trim() || 'status';
+      let action = args.trim() || 'status';
+      if (action === 'en' || action === 'ru') {
+        language = action;
+        action = 'status';
+      }
       try {
-        const state = await app.command(action, ctx);
+        const state = await app.command(action, ctx, language);
         ctx.ui.notify(render(state.action, state), state.error ? 'warning' : 'info');
       } catch {
         app.fault('HANDLER');
-        ctx.ui.notify('Nav Lens · сбой команды, оптимизация выключена', 'warning');
+        ctx.ui.notify(language === 'ru' ? 'Nav Lens · сбой команды, оптимизация выключена'
+          : 'Nav Lens · command failed, optimization disabled', 'warning');
       }
     },
   });

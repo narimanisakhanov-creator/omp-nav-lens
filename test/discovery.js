@@ -46,8 +46,9 @@ export async function inspect(options, expected, actions = ['status', 'health'])
     if (matches.length !== Number(expected)) throw Error(`Expected ${Number(expected)} registrations; found ${matches.length}`);
     if (expected) {
       const owner = matches[0];
-      if (owner.name !== 'nav-lens' || owner.source !== 'extension' ||
-          owner.description !== 'Навигация по коду: статистика, состояние и режимы') throw Error('Unrecognized /nav-lens owner');
+      const descriptions = { ru: 'Навигация по коду: статистика, состояние и режимы', en: 'Code navigation: statistics, health and modes' };
+      if (owner.name !== 'nav-lens' || owner.source !== 'extension' || !Object.values(descriptions).includes(owner.description) ||
+          (options.env?.NAV_LENS_LANG && owner.description !== descriptions[options.env.NAV_LENS_LANG])) throw Error('Unrecognized /nav-lens owner');
       if (actions.length) {
         const { model } = await command('get_state');
         if (model?.provider !== 'nav-lens-rig' || model.id !== 'commands' || model.baseUrl !== 'http://127.0.0.1:1/v1') {
@@ -78,7 +79,7 @@ export async function isolated(root) {
   await mkdir(agent, { recursive: true });
   const env = { PATH, SystemRoot, ComSpec, WINDIR, PATHEXT, HOME: home, USERPROFILE: home,
     APPDATA: join(root, 'roaming'), LOCALAPPDATA: join(root, 'local'), TEMP: root, TMP: root, TMPDIR: root,
-    OTEL_SDK_DISABLED: 'true', npm_config_offline: 'true', HTTP_PROXY: 'http://127.0.0.1:1',
+    NAV_LENS_LANG: 'ru', OTEL_SDK_DISABLED: 'true', npm_config_offline: 'true', HTTP_PROXY: 'http://127.0.0.1:1',
     HTTPS_PROXY: 'http://127.0.0.1:1', NO_PROXY: '127.0.0.1' };
   const options = { env, cwd: root, windowsHide: true };
   const cli = (...args) => {

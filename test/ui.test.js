@@ -37,6 +37,20 @@ test('статус отделяет сессию от недели, а посл�
   assert.doesNotMatch(folded, /можно свернуть:/);
 });
 
+test('English distinguishes estimates, measured folds, vetoes and storage failures', () => {
+  const en = { ...state, language: 'en', decision: assess(report, 'en') };
+  const text = render('week', en);
+  assert.match(text, /could fold: 7000 B/);
+  assert.match(text, /folded: 1600 B/);
+  assert.match(text, /Tip: .*language server/);
+  assert.doesNotMatch(text, /[а-яё]|undefined|NaN/iu);
+  const failed = render('health', { ...en, error: 'STORAGE', report: undefined });
+  assert.match(failed, /STORAGE .*storage/i);
+  assert.doesNotMatch(failed, /active|[а-яё]|undefined/iu);
+  const veto = assess({ totals: { faults: 1 } }, 'en');
+  assert.match(render('status', { ...en, decision: veto }), /Regression: extension error/);
+});
+
 test('после сброса нет старого снимка или счётчиков из сохранённого отчёта', () => {
   const text = render('status', { ...state, mode: 'assist', totals: {} });
   assert.match(text, /^Nav Lens · assist/);
