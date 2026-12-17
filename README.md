@@ -1,5 +1,7 @@
 # <img src="assets/logo.svg" alt="" width="32" height="32"> OMP Nav Lens
 
+[![HOL Guard](https://hol.org/api/registry/badges/plugin?slug=narimanisakhanov-creator%2Fomp-nav-lens&metric=release&format=svg)](https://hol.org/registry/plugins/narimanisakhanov-creator%2Fomp-nav-lens?utm_source=hol_marketplace&utm_medium=plugins_badge&utm_campaign=plugins&utm_content=narimanisakhanov-creator%2Fomp-nav-lens&ref=plugin-author-6fdb66d7)
+
 [Русский](README.ru.md) · [Install on Windows](#install-on-windows) · [Demo](#demo) · [Commands](#commands) · Independent extension for Oh My Pi. Not affiliated with OMP or Orca.
 
 [![Nav Lens: a magnifier highlights a repeated line of code](assets/banner.svg)](#demo)
