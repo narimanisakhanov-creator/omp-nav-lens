@@ -1,0 +1,114 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="344" viewBox="0 0 1200 344" role="img" aria-labelledby="title" aria-describedby="desc">
+  <title id="title">OMP Nav Lens</title>
+  <desc id="desc">Над стопкой листов с кодом парит мятная лупа. На стекле и на листе янтарным цветом выделена одна и та же строка.</desc>
+  <defs>
+    <linearGradient id="base" x2="1" y2=".4">
+      <stop stop-color="#101419"/><stop offset=".63" stop-color="#141b20"/><stop offset="1" stop-color="#0c1318"/>
+    </linearGradient>
+    <radialGradient id="light">
+      <stop stop-color="#379c89" stop-opacity=".25"/><stop offset="1" stop-color="#183b38" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="falloff">
+      <stop offset=".45" stop-color="#04090e" stop-opacity=".95"/><stop offset="1" stop-color="#04090e" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="steel">
+      <stop stop-color="#375958"/><stop offset=".12" stop-color="#183337"/><stop offset=".47" stop-color="#386661"/><stop offset=".5" stop-color="#789c8d"/><stop offset=".52" stop-color="#335855"/><stop offset=".9" stop-color="#182b31"/><stop offset="1" stop-color="#395554"/>
+    </linearGradient>
+    <linearGradient id="paper" x2=".9" y2=".65">
+      <stop stop-color="#193338"/><stop offset=".48" stop-color="#254043"/><stop offset="1" stop-color="#15232a"/>
+    </linearGradient>
+    <linearGradient id="rim">
+      <stop stop-color="#255650"/><stop offset=".03" stop-color="#528f80"/><stop offset=".1" stop-color="#183e40"/><stop offset=".28" stop-color="#459482"/><stop offset=".43" stop-color="#b5ecd6"/><stop offset=".52" stop-color="#69b499"/><stop offset=".64" stop-color="#234f4c"/><stop offset=".83" stop-color="#15373c"/><stop offset=".97" stop-color="#427363"/><stop offset="1" stop-color="#1d5550"/>
+    </linearGradient>
+    <linearGradient id="edge" x2=".85" y2=".95">
+      <stop stop-color="#e0fff3"/><stop offset=".34" stop-color="#58c6a9"/><stop offset=".52" stop-color="#a3ffdd"/><stop offset=".8" stop-color="#419f91"/><stop offset="1" stop-color="#bbffeb"/>
+    </linearGradient>
+    <linearGradient id="grip" x1=".44" y1=".94" x2=".56" y2=".06">
+      <stop stop-color="#713f25"/><stop offset=".24" stop-color="#cd762f"/><stop offset=".53" stop-color="#ffb353"/><stop offset=".87" stop-color="#ffe0a2"/><stop offset="1" stop-color="#edaa58"/>
+    </linearGradient>
+    <radialGradient id="glass" cx=".36" cy=".36" r=".69">
+      <stop stop-color="#22615b"/><stop offset=".75" stop-color="#143e40"/><stop offset="1" stop-color="#0f242c"/>
+    </radialGradient>
+    <pattern id="mesh" width="96" height="56" patternUnits="userSpaceOnUse">
+      <path d="M0 0 96 56M96 0 0 56" stroke="#83deca" stroke-opacity=".095" fill="none"/>
+    </pattern>
+    <linearGradient id="veil">
+      <stop stop-color="#12191e"/><stop offset="1" stop-color="#12191e" stop-opacity="0"/>
+    </linearGradient>
+    <clipPath id="frame"><rect width="1200" height="344" rx="25"/></clipPath>
+    <g id="sheet">
+      <path d="M-192 0v7q0 4 7 8L-11 115q11 6 22 0L185 15q7-4 7-8V0Z" fill="url(#steel)" stroke="#43625f"/>
+      <path d="M-185-7-11-107q11-6 22 0L185-7q14 7 0 14L11 107q-11 6-22 0L-185 7q-14-7 0-14Z" fill="url(#paper)" stroke="#678d81" stroke-width="1.5"/>
+    </g>
+    <path id="code" d="M-72-60h27m8 0h62M-60-42h37m9 0h48m10 0h20M-60-24h22m8 0h45m9 0h31M-60 12h17m10 0h39m11 0h43M-72 30h25m12 0h31m8 0h31M-72 48h35" fill="none" stroke-linecap="round"/>
+    <path id="hit" d="M-60-6h36m11 0h69" fill="none" stroke="#ffc472" stroke-linecap="round"/>
+    <path id="cross" d="M-7 0H7M0-7V7" fill="none" stroke="#9ce4d0" stroke-width="1.5"/>
+    <ellipse id="ring" rx="109" ry="63"/>
+    <g id="collar">
+      <rect x="-4" y="-14" width="8" height="28" rx="3" fill="url(#rim)" stroke="#589d8e"/>
+      <path d="M-2-10v20" stroke="#b2e7d0" stroke-opacity=".5"/>
+    </g>
+  </defs>
+  <g clip-path="url(#frame)">
+    <rect width="1200" height="344" fill="url(#base)"/>
+    <ellipse cx="902" cy="127" rx="403" ry="288" fill="url(#light)"/>
+    <path d="M600 0h600v344H600z" fill="url(#mesh)"/>
+    <path d="M600 0h200v344H600z" fill="url(#veil)"/>
+    <g opacity=".55">
+      <use href="#cross" x="720" y="84"/><use href="#cross" x="1104" y="84"/>
+      <use href="#cross" x="720" y="252"/><use href="#cross" x="1104" y="308"/>
+    </g>
+    <!-- Wordmark in outlines for consistent rendering without installed fonts. -->
+    <g transform="translate(77 87)" fill="none" stroke="#8bdabe" stroke-width="4.6" stroke-linejoin="round">
+      <rect x="2" y="0" width="20" height="24" rx="10"/>
+      <path d="M34 26V0l12 16L58 0v26M72 26V0h11a7.5 7.5 0 0 1 0 15H72"/>
+      <path d="M111 12H196" stroke="#435b59" stroke-width="2"/>
+      <circle cx="201" cy="12" r="4" stroke="none" fill="#ffbc6d"/>
+    </g>
+    <g transform="translate(75 147) scale(1.05)" fill="#f1f8f6" fill-rule="evenodd">
+      <path d="M0 98V0h19l44 66V0h18v98H63L18 31v67Z"/>
+      <path d="M95 77q0-22 32-24l16-1v-3q0-11-14-11-12 0-15 9l-17-3q5-20 33-20 31 0 31 27v47h-17V88q-7 12-24 12-25 0-25-23Zm18-1q0 10 12 10 18 0 18-17v-5l-16 1q-14 1-14 11Z"/>
+      <path d="M168 26h20l17 52 17-52h20l-28 72h-19Z"/>
+      <g fill="#89ebcb" transform="translate(278 0)">
+        <path d="M0 0h19v81h43v17H0Z"/>
+        <path d="M68 62q0-38 36-38 35 0 35 39v5H86q2 17 19 17 12 0 16-9l17 4q-7 20-34 20-36 0-36-38Zm18-7h34q-1-17-16-17-16 0-18 17Z"/>
+        <path d="M152 98V26h17v10q7-12 23-12 27 0 27 30v44h-18V57q0-17-14-17-17 0-17 20v38Z"/>
+        <path d="M230 78l17-3q3 11 17 11 13 0 13-8 0-6-10-8l-14-3q-21-4-21-21 0-22 30-22 26 0 31 20l-17 3q-2-9-14-9-12 0-12 7 0 6 10 8l14 3q21 4 21 21 0 23-32 23-28 0-33-22Z"/>
+      </g>
+    </g>
+    <g transform="translate(907 179)">
+      <ellipse cy="76" rx="242" ry="103" fill="url(#falloff)"/>
+      <use href="#sheet" y="31" opacity=".64"/>
+      <use href="#sheet" y="16" opacity=".86"/>
+      <use href="#sheet"/>
+      <g transform="matrix(.866 .5 -.866 .5 0 0)">
+        <path d="M-85-75V75" stroke="#518577" stroke-width="2"/>
+        <use href="#code" stroke="#79c9b3" stroke-width="6"/>
+        <use href="#hit" stroke-width="7"/>
+        <path d="M-72 66h42m11 0h68" stroke="#87d3bd" stroke-width="6" stroke-linecap="round"/>
+      </g>
+      <ellipse cy="-20" rx="148" ry="76" fill="url(#falloff)" opacity=".76"/>
+      <g transform="translate(0 -75)">
+        <g transform="rotate(30) translate(93 8)">
+          <path d="M-10-11h61v22h-61z" fill="#356058"/>
+          <path d="M-6-7h54" stroke="#7bbeaa" stroke-width="4"/>
+          <rect x="24" y="-15" width="130" height="30" rx="15" fill="url(#grip)" stroke="#e9ad64"/>
+          <path d="M46-10h94" fill="none" stroke="#ffe0a1" stroke-width="3" stroke-linecap="round"/>
+          <use href="#collar" x="25"/><use href="#collar" x="35"/>
+        </g>
+        <path d="M-109 0v17a109 63 0 0 0 218 0V0Z" fill="url(#rim)" stroke="#327366"/>
+        <path d="M-108 12a108 63 0 0 0 216 0" fill="none" stroke="#88cbb5" opacity=".46"/>
+        <use href="#ring" fill="url(#edge)" stroke="#baffea" stroke-width="1.5"/>
+        <ellipse rx="96" ry="54" fill="#10292c"/>
+        <ellipse cy="4" rx="94" ry="50" fill="url(#glass)"/>
+        <g transform="matrix(1.06 .61 -1.06 .61 0 4)" fill="none" stroke-linecap="round">
+          <path d="M-46-22h22m10 0h46M-36 14h21m10 0h36M-29 31h30m10 0h21" stroke="#8fdec8" stroke-width="6"/>
+          <path d="M-44-4h30m10 0h48" stroke="#ffbe64" stroke-width="9"/>
+        </g>
+        <path d="M-83 12C-87-19-40-45 16-42Q-25-32-53 24Q-71 23-83 12Z" fill="#d3fff2" opacity=".11"/>
+        <path d="M-76-9Q-53-37-4-38" stroke="#cdfff2" stroke-width="3" opacity=".57" fill="none" stroke-linecap="round"/>
+        <path d="M48 53Q94 39 104 8" stroke="#d7fff1" opacity=".7" stroke-width="2.5" fill="none" stroke-linecap="round"/>
+      </g>
+    </g>
+  </g>
+</svg>

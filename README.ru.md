@@ -1,8 +1,26 @@
-# OMP Nav Lens
+# <img src="assets/logo.svg" alt="" width="32" height="32"> OMP Nav Lens
 
-[English](README.md) · Независимое расширение для Oh My Pi. Не продукт OMP или Orca.
+[English](README.md) · [Демо](#demo) · Независимое расширение для Oh My Pi. Не продукт OMP или Orca.
+
+[![Nav Lens: лупа выделяет повторяющуюся строку кода](assets/banner.svg)](#demo)
 
 По умолчанию работает **observe**. Расширение считает завершённые действия и объём текста, не даёт модели указаний и не блокирует инструменты. Вручную можно включить **assist**: в контексте модели вместо повторного идентичного результата поиска появится короткая пометка. Оба поиска выполнятся, история сохранится. Экономия денег и качество решения из этих данных не следуют.
+
+<a name="demo"></a>
+
+## Демо
+
+Два поиска `lookUpPrice` с чтением двух строк между ними вернули одинаковый текст. Nav Lens нашёл **один точный дубль**: можно свернуть 1294 байта. В режиме `observe` свёрнуто **0 байт**.
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="assets/report.png">
+  <source media="(prefers-reduced-motion: no-preference)" srcset="assets/demo.gif">
+  <img src="assets/report.png" alt="Отчёт Nav Lens: 3 успешных вызова, 2828 байт текста, 1 точный дубль, 0 свёрток." width="100%">
+</picture>
+
+[Отчёт без анимации (PNG)](assets/report.png) · [Повтор событий (GIF)](assets/demo.gif)
+
+Источник: Nav Lens 0.2.1 в изолированном профиле OMP 19.6.1. Локальный сценарий внутри процесса запустил настоящие `grep → read → grep` на [учебном файле `prices.ts`](test/lifecycle.test.js#L7) без модели и сетевых запросов к ней. GIF воспроизводит записанные через OMP RPC события инструментов и уведомления `/nav-lens status` и `/nav-lens report`. Это не запись экрана: паузы увеличены для чтения. На PNG — полный текст отчёта без изменений.
 
 ## Установка на Windows
 

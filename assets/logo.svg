@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-labelledby="title" aria-describedby="desc">
+  <title id="title">Логотип Nav Lens</title>
+  <desc id="desc">Лупа с мятным ободом и янтарной ручкой. На тёмном стекле выделена строка кода.</desc>
+  <defs>
+    <linearGradient id="rim" x2="0.75" y2="1">
+      <stop stop-color="#e1fff4"/><stop offset=".42" stop-color="#70eac8"/><stop offset="1" stop-color="#359b8c"/>
+    </linearGradient>
+    <linearGradient id="glass" x2=".5" y2="1">
+      <stop stop-color="#1d4546"/><stop offset="1" stop-color="#0c1920"/>
+    </linearGradient>
+    <path id="line" d="M-16 0H9" stroke="#bff6e4" stroke-width="6" stroke-linecap="round"/>
+  </defs>
+  <g transform="translate(53 53)">
+    <path d="M29 29 60 60" stroke="#102329" stroke-width="24" stroke-linecap="round"/>
+    <path d="M40 40 60 60" stroke="#ffbd68" stroke-width="14" stroke-linecap="round"/>
+    <circle r="50" fill="#102329"/>
+    <circle r="45" fill="url(#rim)"/>
+    <circle r="36" fill="url(#glass)"/>
+    <use href="#line" y="-14"/>
+    <path d="M-16 0H17" stroke="#ffbd68" stroke-width="6" stroke-linecap="round"/>
+    <use href="#line" y="14"/>
+  </g>
+</svg>

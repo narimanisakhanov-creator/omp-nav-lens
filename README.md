@@ -1,8 +1,24 @@
-# OMP Nav Lens
+# <img src="assets/logo.svg" alt="" width="32" height="32"> OMP Nav Lens
 
-[Русский](README.ru.md) · Independent, unofficial extension for Oh My Pi. Not affiliated with OMP or Orca. The command UI is in Russian.
+[Русский](README.ru.md) · [Demo](#demo) · Independent, unofficial extension for Oh My Pi. Not affiliated with OMP or Orca. The command UI is in Russian.
+
+[![Nav Lens: a magnifier highlights a repeated line of code](assets/banner.svg)](#demo)
 
 Nav Lens measures code navigation locally. It starts in **observe**: no tool blocking, extra model instructions or history changes. A manually selected **assist** can replace a later, complete duplicate code search with a short marker in the outgoing context. It does not prevent the search itself. It cannot certify task quality or cash savings.
+
+## Demo
+
+Two searches for `lookUpPrice` with a two-line read in between returned identical results. Nav Lens found **one exact duplicate**: 1,294 bytes could be folded. In `observe`, it folded **0 bytes**.
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="assets/report.png">
+  <source media="(prefers-reduced-motion: no-preference)" srcset="assets/demo.gif">
+  <img src="assets/report.png" alt="Nav Lens report: 3 successful calls, 2,828 bytes of tool text, 1 exact duplicate, no folds." width="100%">
+</picture>
+
+[Static report (PNG)](assets/report.png) · [Event replay (GIF)](assets/demo.gif)
+
+Source: Nav Lens 0.2.1 on OMP 19.6.1, in an isolated profile. An in-process script ran `grep → read → grep` on the [synthetic `prices.ts` fixture](test/lifecycle.test.js#L7) using real OMP tools, with no model requests. The GIF replays recorded OMP RPC tool events and `/nav-lens status` and `/nav-lens report` notifications, slowed for readability. It is not a screen recording. The PNG shows the complete, unchanged report text.
 
 ## Install on Windows
 
