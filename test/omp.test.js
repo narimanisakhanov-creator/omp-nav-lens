@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { compareScenarios, runScenario } from './rig.js';
+import { assertDuplicate, assertPrivate, compareScenarios, runScenario } from './rig.js';
 
 const files = Object.fromEntries(Array.from({ length: 5 }, (_, i) => [`item${i}.ts`,
   Array.from({ length: 4 }, (_, j) => `export const item${j} = lookUpPrice("${i}${j}");`).join('\n')]));
@@ -69,7 +69,7 @@ test('real OMP: compare every request, including a scripted extra lookup after a
   assert.equal(original[0], original[2]);
   assert.deepEqual(bodies(observe), original);
   assert.deepEqual(bodies(assist).slice(0, 2), original.slice(0, 2));
-  assert.match(bodies(assist)[2], /duplicate/i);
+  assertDuplicate(bodies(assist)[2], grep.args, 'price lookup');
   assert.match(observe.notices.at(-1), /Nav Lens · observe/);
   assert.match(observe.notices.at(-1), /дубли: 1/);
   assert.match(assist.notices.at(-1), /подсказки: 0/);
@@ -133,13 +133,144 @@ test('real OMP: changed file in the same turn stays visible, parallel grep IDs r
   assert.doesNotMatch(tools[0].content, /revised-00/);
   for (const result of originals.slice(1)) assert.match(result.content[0].text, /revised-00/);
   assert.equal(tools[1].content, originals[1].content[0].text);
-  assert.match(tools[2].content, /duplicate/i);
+  assertDuplicate(tools[2].content, grep.args, 'updated price lookup');
   assert.equal(run.report.totals.grep, 3);
   assert.equal(run.report.totals.folds, 1);
 });
 
+const priceLines = (key = 'lookupAmount', note = 'item subtotal before delivery in cents', count = 9) =>
+  Array.from({ length: count }, (_, n) => `export const amount${n} = ${key}("product-${n}", "warehouse-${n}"); // ${note}`).join('\n');
+const search = (path, options) => ({ name: 'grep', args: { pattern: 'lookupAmount', ...(path && { path }), ...options } });
+
+// Each expected fold points to an earlier, complete result in this request, not just an equal string.
+async function grepTrace(files, batches, folds = {}, truncated = false) {
+  const run = await runScenario({ files, captureRequest: true, readReport: true,
+    steps: ['/nav-lens assist', batches, '/nav-lens'] });
+  noHints(run);
+  const turns = batches.filter(Array.isArray), calls = turns.flat();
+  const results = new Map(run.results.map(frame => [frame.toolCallId, frame]));
+  const saved = history(run), output = [];
+  const controls = new Set();
+  for (const version of [files, ...batches.filter(step => step.rpc === 'mutate').map(step => step.files)]) {
+    for (const [path, source] of Object.entries(version)) {
+      controls.add(path);
+      for (const line of source.split('\n')) if (line) controls.add(line);
+    }
+  }
+  assert.equal(run.requests.length, turns.length + 1);
+  assert.equal(run.measurements.length, run.requests.length);
+  assert.equal(run.results.length, calls.length);
+  assert.equal(results.size, calls.length);
+  assert.equal(saved.length, calls.length);
+  for (const [j, call] of calls.entries()) {
+    const id = `call_${j + 1}`, frame = results.get(id), message = saved[j];
+    const where = `grep ${j + 1}`;
+    assert.ok(frame && !frame.parentToolCallId && frame.toolName === 'grep' && frame.isError === false, where);
+    const { content, details } = frame.result;
+    assert.ok(content.length === 1 && content[0].type === 'text' && typeof content[0].text === 'string', where);
+    const text = content[0].text, bytes = Buffer.byteLength(text);
+    assert.ok(bytes >= 768 && bytes <= 16384 && details.matchCount > 0 && details.truncated === truncated, where);
+    assert.ok(message.toolCallId === id && message.toolName === 'grep' && message.isError === false &&
+      JSON.stringify(message.content) === JSON.stringify(content), `${where}: changed saved result`);
+    output.push(text);
+    for (const value of Object.values(call.args)) if (typeof value === 'string') controls.add(value);
+  }
+  let count = 0, savedBytes = 0;
+  for (const [i, tools] of run.requests.entries()) {
+    const sent = run.measurements[i].calls;
+    if (i) count += turns[i - 1].length;
+    assert.equal(tools.length, count);
+    assert.equal(sent.length, count);
+    for (const [j, tool] of tools.entries()) {
+      const where = `request ${i + 1} grep ${j + 1}`, args = calls[j].args;
+      assert.ok(tool.tool_call_id === saved[j].toolCallId && sent[j].id === tool.tool_call_id && sent[j].name === 'grep' &&
+        Object.entries(args).every(([k, v]) => sent[j].args[k] === v), `${where}: changed request call`);
+      const original = folds[j];
+      if (original === undefined) {
+        assert.ok(tool.content === output[j], `${where}: lost result`);
+      } else {
+        assert.ok(original < j && tools[original].content === output[j], `${where}: missing visible original`);
+        assertDuplicate(tool.content, calls[original].args, where);
+        const bytes = Buffer.byteLength(output[j]) - Buffer.byteLength(tool.content);
+        assert.ok(bytes > 0, where);
+        if (i === turns.length) savedBytes += bytes;
+      }
+    }
+  }
+  const totals = run.report.totals;
+  assert.equal(totals.grep, calls.length);
+  assert.equal(totals.faults ?? 0, 0);
+  assert.equal(totals.candidates ?? 0, Object.keys(folds).length);
+  assert.equal(totals.folds ?? 0, Object.keys(folds).length);
+  assert.equal(totals.savedBytes ?? 0, savedBytes);
+  assertPrivate('assist', run, controls);
+  return { run, output, totals };
+}
+
+test('real OMP: same-size rename outside the grep output starts a new revision before the next fold', async () => {
+  const path = 'src/prices.ts', call = search(path);
+  const before = `${priceLines()}${'\n'.repeat(16)}export const priorAmount = 27;`;
+  const after = before.replace('priorAmount', 'laterAmount');
+  assert.equal(Buffer.byteLength(after), Buffer.byteLength(before));
+  const { run, output, totals } = await grepTrace({ [path]: before }, [
+    [call], { rpc: 'mutate', files: { [path]: after } }, [call], [call], [call],
+  ], { 2: 1, 3: 1 });
+  assert.deepEqual(run.rpcResults.map(step => [step.rpc, step.success]), [['mutate', true]]);
+  assert.ok(output.every(text => text === output[0] && text.includes('lookupAmount') && !/priorAmount|laterAmount/.test(text)));
+  assert.equal(totals.repeatNoPair, 1);
+  assert.equal(totals.repeatCandidate, 2);
+});
+
+test('real OMP: equal hits in different ranges, filters and scopes remain full; exact options survive a replay', async () => {
+  const path = 'src/prices.ts', hits = priceLines();
+  const source = `${hits}${'\n'.repeat(16)}export const otherAmount = 27;`;
+  const options = { case: false, gitignore: true, skip: 0 };
+  const { output } = await grepTrace({ [path]: source }, [
+    [search(`${path}:1-12`), search(`${path}:1-14`)],
+    [search('src'), search('src/*.ts')],
+    [search('src;!src/archive*.ts'), search('src;!src/legacy*.ts')],
+    [search(path, { case: true }), search(path, { case: false })],
+    [search(path, { gitignore: false }), search(path, { gitignore: true })],
+    [search(path), search(path, { pattern: '(?:lookupAmount)' })],
+    [search(undefined, options)], [search(undefined, { ...options, i: 'Rechecking amounts' })],
+    [search(path, { skip: 0 })],
+  ], { 13: 12 });
+  for (let j = 0; j < 14; j += 2) assert.ok(output[j] === output[j + 1], `unequal control pair ${j / 2 + 1}`);
+  assert.ok(output[10] === output[14], 'explicit pagination must not reuse an implicit lookup');
+  for (const line of hits.split('\n')) assert.ok(output.every(text => text.includes(line)), 'missing price hit');
+});
+
+test('real OMP: auth, policies, settings and feature or runtime flags remain visible despite identical hits', async () => {
+  const cases = [
+    [search('auth.ts'), priceLines()],
+    [search('routing.ts', { pattern: 'applyPolicy' }), priceLines('applyPolicy')],
+    [search('orders.ts', { i: 'Checking project settings' }), priceLines()],
+    [search('shipping.ts'), priceLines('lookupAmount', 'read the featureFlags before calculating totals')],
+    [search('delivery.ts', { i: 'Checking runtime flags' }), priceLines()],
+  ];
+  const files = Object.fromEntries(cases.map(([call, source]) => [call.args.path, source]));
+  const batches = cases.flatMap(([call]) => [[call], [call]]);
+  const { output, totals } = await grepTrace(files, batches);
+  for (const [index, [, source]] of cases.entries()) {
+    const first = output[2 * index];
+    assert.ok(first === output[2 * index + 1] && source.split('\n').every(line => first.includes(line)), `case ${index + 1}`);
+  }
+  assert.equal(totals.repeatUnsupported, cases.length);
+});
+
+test('real OMP: a per-file cap marks the result truncated and prevents folding', async () => {
+  const call = search('src/*.ts');
+  const { run, output, totals } = await grepTrace({ 'src/prices.ts': priceLines('lookupAmount', 'item subtotal in cents', 16) },
+    [[call], [call]], {}, true);
+  assert.ok(output[0] === output[1]);
+  for (const { result: { details } } of run.results) {
+    assert.ok(details.perFileLimitReached > 0 && details.matchCount < 16);
+  }
+  assert.equal(totals.repeatIncomplete, 1);
+});
+
 test('real OMP: missing server, mounted error despite successful exit, explicit grep, reset and off', async () => {
-  const run = await runScenario({ commands: true, files, steps: ['/nav-lens assist', [
+  const run = await runScenario({ commands: true, readReport: true, files, steps: ['/nav-lens assist', [
     [bash('lsp --help')], [bash('lsp definition --file item0.ts --line 1 --symbol lookUpPrice')], [grep],
   ], '/nav-lens', '/nav-lens reset', '/nav-lens off', [[grep], [grep]], '/nav-lens'] });
   noHints(run);
@@ -148,6 +279,11 @@ test('real OMP: missing server, mounted error despite successful exit, explicit 
   assert.equal(dispatch.exitCode, 0);
   assert.equal(run.results[2].isError, false);
   assert.match(run.results[1].result.content[0].text, /No language server|no .*tsconfig/i);
+  const main = run.report.byRole.main;
+  assert.equal(main.lspErrors, 1);
+  assert.equal(main.lspFailUnavailable, 1);
+  assert.equal(main.lspLangTS, 1);
+  assert.equal(main.lspOp_definition, 1);
   assert.equal(run.requests[3].at(-1).content, run.results[2].result.content[0].text);
   assert.match(run.requests[3].at(-1).content, /lookUpPrice/);
   assert.match(run.notices[1], /LSP: 1 .*ошибки LSP: 1/);
@@ -186,6 +322,23 @@ const pyFiles = {
   'order.py': 'from prices import look_up_price\nprice = look_up_price()\nmissing_fixture_function()',
 };
 
+test('real OMP: wrong line and corrected Python reference stay distinct in the public report', {
+  skip: !python && 'set NAV_LENS_PYTHON=1 with pyright on PATH',
+}, async () => {
+  const reference = line => ({ name: 'lsp', args: { action: 'references', file: 'order.py', line, symbol: 'look_up_price' } });
+  const run = await runScenario({ readReport: true, files: pyFiles, steps: [
+    [[reference(3)], [reference(2)]], '/nav-lens week',
+  ] });
+  assert.equal(run.results[0].result.details.success, false);
+  assert.equal(run.results[1].result.details.success, true);
+  assert.match(bodies(run)[1], /order\.py:2:/);
+  assert.equal(run.weekly.byRole.main.lspErrors, 1);
+  assert.equal(run.weekly.byRole.main.lspFailSymbol, 1);
+  assert.equal(run.weekly.byRole.main.lspOp_references, 1);
+  assert.equal(run.weekly.byRole.main.lspLangPython, 1);
+  assert.match(run.notices.at(-1), /неверная строка символа: 1/);
+  assert.doesNotMatch(JSON.stringify(run.weekly), /look_up_price|order\.py|missing_fixture/);
+});
 test('real OMP: TypeScript cross-file navigation through a mounted tool', {
   skip: !typescript && 'set NAV_LENS_TYPESCRIPT=1 with typescript-language-server and TypeScript on PATH',
 }, async () => {

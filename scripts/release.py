@@ -31,7 +31,7 @@ def runtime_files():
     docs = {'LICENSE', 'package.json', 'README.md', 'README.ru.md', 'SECURITY.md', 'CHANGELOG.md'}
     images = {'assets/banner.svg', 'assets/demo.gif', 'assets/logo.svg', 'assets/report.png'}
     modules = {f'src/{module}.js' for module in (
-        'controller', 'health', 'index', 'metrics', 'policy', 'projection', 'stats', 'store', 'ui',
+        'controller', 'health', 'index', 'metrics', 'policy', 'projection', 'revision', 'stats', 'store', 'ui',
     )}
     return docs | images | modules
 
@@ -43,7 +43,7 @@ def source_files():
     }
     paths.update(f'test/{name}.js' for name in ('check-installed', 'discovery', 'marketplace', 'overhead', 'rig'))
     paths.update(f'test/{name}.test.js' for name in (
-        'automatic', 'controller', 'health', 'install', 'lifecycle', 'omp', 'permission', 'policy',
+        'automatic', 'controller', 'health', 'install', 'lifecycle', 'lsp-breakdown', 'omp', 'paired', 'permission', 'policy',
         'projection', 'stats', 'store', 'transport', 'ui',
     ))
     return paths

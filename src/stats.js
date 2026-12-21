@@ -1,5 +1,6 @@
 import { Buffer } from 'node:buffer';
 import { createHash, hash } from 'node:crypto';
+import { OPERATIONS } from './metrics.js';
 
 const sourceExtension = /\.(?:[cm]?[jt]sx?|pyi?|go|rs|java|kt|kts|scala|cs|fs|fsx|vb|swift|m|mm|[ch](?:pp|xx|c|h)?|rb|php|lua|dart|exs?|erl|hs|ml|r|jl|vue|svelte|astro|sh|bash|ps1)$/i;
 const nonSource = /:\/\/|(?:^|[\\/;])(?:docs?|documentation|configs?)(?:[\\/;]|$)|(?:^|[\\/.;])configs?\./i;
@@ -53,18 +54,63 @@ function count(metrics, tool, error) {
   }
 }
 
-function lookup(metrics, action, error, useless, content) {
+function language(file) {
+  if (typeof file !== 'string' || !file || file === '*') return 'lspLangUnknown';
+  file = file.replace(/:[\d,+-]+$/, '');
+  if (/\.[cm]?tsx?$/i.test(file)) return 'lspLangTS';
+  if (/\.[cm]?jsx?$/i.test(file)) return 'lspLangJS';
+  if (/\.pyi?$/i.test(file)) return 'lspLangPython';
+  if (/\.ps(?:1|m1|d1)$/i.test(file)) return 'lspLangPS';
+  return 'lspLangOther';
+}
+
+function failureReason(content, missing) {
+  if (missing) return 'lspFailUnavailable';
+  const text = content?.find(block => block.type === 'text' && typeof block.text === 'string')?.text;
+  if (!text?.trim()) return 'lspFailUnknown';
+  if (/^\s*LSP error: Symbol .+? not found on line \d+/i.test(text)) return 'lspFailSymbol';
+  if (/^\s*(?:LSP error: )?LSP (?:request [\w/$.-]+|\w+) timed out after \d/i.test(text)) return 'lspFailTimeout';
+  return 'lspFailOther';
+}
+
+function lookup(metrics, action, error, useless, content, file) {
   const nav = navigation.has(action);
   if (nav) increment(metrics, 'lspNav');
   // Mounted commands usually expose details only. Absent stdout isn't an empty lookup.
   const missing = content?.some(block => block.type === 'text' && unavailable.test(block.text));
+  if (error) {
+    increment(metrics, failureReason(content, missing));
+    increment(metrics, language(file));
+    const operation = typeof action === 'string' ? `lspOp_${action}` : '';
+    increment(metrics, Object.hasOwn(OPERATIONS, operation) ? operation : 'lspOp_other');
+  }
   if (missing) increment(metrics, 'lspUnavailable');
   else if (nav && !error && (useless || content?.every(block => block.type === 'text' && emptyNavigation.test(block.text)))) {
     increment(metrics, 'lspEmpty');
   }
 }
 
-function mounted(metrics, commands, content) {
+// A single mounted tool may still share stdout with ordinary shell commands.
+function singleCommand(trace) {
+  const history = trace?.history;
+  if (trace?.v !== 1 || !Array.isArray(history) || history[0]?.kind !== 'RunStart' ||
+      history.at(-1)?.kind !== 'RunEnd') return false;
+  let started = false, ended = false;
+  for (const step of history) {
+    if (step?.kind === 'Pipeline') return false;
+    if (step?.kind === 'CmdStart') {
+      if (started) return false;
+      started = true;
+    }
+    if (step?.kind === 'CmdEnd') {
+      if (!started || ended) return false;
+      ended = true;
+    }
+  }
+  return ended;
+}
+
+function mounted(metrics, commands, content, trace) {
   for (const command of commands) {
     if (command.mode !== 'execute') continue;
     const { inner, args } = command;
@@ -75,16 +121,21 @@ function mounted(metrics, commands, content) {
     if (tool === 'codegraph' || tool === 'ast' || tool === 'lsp' && navigation.has(inner?.action ?? args?.action)) metrics.code = 1;
     if (tool === 'lsp') {
       // Combined shell output cannot be attributed to individual commands.
-      const output = Array.isArray(inner?.content) ? inner.content : commands.length === 1 && content?.length ? content : undefined;
-      lookup(metrics, inner?.action ?? args?.action, error, inner?.useless || command.useless, output);
+      const output = Array.isArray(inner?.content) ? inner.content :
+        commands.length === 1 && content?.length && singleCommand(trace) ? content : undefined;
+      lookup(metrics, inner?.action ?? args?.action, error, inner?.useless || command.useless, output,
+        args?.file ?? inner?.request?.file);
     }
   }
 }
 
-function queryDigest(tool, input) {
+function queryDigest(tool, input, details) {
   if (tool === 'read' && typeof input?.path === 'string') return hash('sha256', `read:${input.path}`);
   if (tool === 'grep' && typeof input?.pattern === 'string') {
-    return hash('sha256', JSON.stringify([input.pattern, input.path, input.case, input.gitignore, input.skip]));
+    // Observe even unsupported options, but never confuse a new filter with the last search.
+    const options = Object.keys(input).filter(key => key !== 'i' && input[key] != null).sort();
+    return hash('sha256', JSON.stringify([details?.cwd, details?.scopePath, details?.searchPath,
+      options.map(key => [key, input[key]])]));
   }
 }
 
@@ -92,7 +143,7 @@ export function createStats() {
   // Only digests survive a record call. Refresh recency on repeated queries.
   const recent = new Map();
 
-  function record(event, activeTools) {
+  function record(event, activeTools, role = 'main') {
     const { input, details } = event;
     const error = failed(event) || failed(details);
     if (event.parentToolCallId) return { nested: 1, nestedErrors: Number(error) };
@@ -101,7 +152,7 @@ export function createStats() {
     const metrics = { lspAvailable: Number(activeTools().includes('lsp')) };
     count(metrics, tool, error);
     const content = Array.isArray(event.content) ? event.content : [];
-    const query = !error && queryDigest(tool, input);
+    const query = !error && queryDigest(tool, input, details);
     let digest = query && content.length ? createHash('sha256') : undefined;
     let bytes = 0;
     for (const block of content) {
@@ -114,8 +165,9 @@ export function createStats() {
       digest?.update(`${size}:`).update(block.text);
     }
     metrics.bytes = metrics[`${tool}Bytes`] = bytes;
-    if (tool === 'bash' && Array.isArray(details?.toolCommands)) mounted(metrics, details.toolCommands, content);
-    if (tool === 'lsp') lookup(metrics, input?.action ?? details?.action, error, event.useless || details?.useless, content);
+    if (tool === 'bash' && Array.isArray(details?.toolCommands)) mounted(metrics, details.toolCommands, content, details.trace);
+    if (tool === 'lsp') lookup(metrics, input?.action ?? details?.action, error, event.useless || details?.useless,
+      content, input?.file ?? details?.request?.file);
     if (error) return metrics;
 
     if (query) {
@@ -123,7 +175,11 @@ export function createStats() {
       const previous = recent.get(query);
       if (recent.delete(query)) {
         metrics[tool === 'read' ? 'repeatRead' : 'repeatGrep'] = 1;
-        if (result && previous === result) metrics.repeatResults = 1;
+        if (result && previous === result) {
+          metrics.repeatResults = 1;
+          if (tool === 'read') metrics.repeatReadExact = 1;
+          else if (role === 'sub') metrics.repeatSubExact = 1;
+        }
       } else if (recent.size === historyLimit) recent.delete(recent.keys().next().value);
       recent.set(query, result);
     }

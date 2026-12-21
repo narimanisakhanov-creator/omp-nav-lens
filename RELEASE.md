@@ -1,35 +1,43 @@
-# OMP Nav Lens v0.3.0 — Spot duplicate searches / Найди повторы поиска
+# OMP Nav Lens v0.4.0 — Safer repeat searches / Когда повтор важен
 
 ## Русский
 
-**Для кого.** Если работаешь с кодом в Oh My Pi, посмотри, сколько текста повторяется в результатах `grep`, прежде чем включать сворачивание. Теперь сообщения доступны на русском и английском, а Marketplace устанавливает исходники по тегу и полному SHA коммита.
+Если ты проверяешь код в Oh My Pi, два одинаковых ответа `grep` не всегда взаимозаменяемы. Теперь `assist` оставляет оба целиком при смене ревизии файла, области поиска, параметров или диапазона. Это касается и правок вне найденных строк. Распознанные проверки прав, авторизации, политик, настроек и флагов исполнения тоже не сворачиваются.
 
-**Совместимость.** Отдельный OMP 19.7.1 на Windows проверен в изолированных профилях. Для ручной установки сохранена поддержка ранее проверенных 19.6.0 и 19.6.1. Другие сборки не включают `assist`.
+В короткой пометке видны запрос, цель и параметры. Если контроллер не справился или данных для проверки пары не хватает, остаётся исходный результат. В `/nav-lens report` можно отдельно посмотреть причины повторов и ошибок LSP. Отпечатки файлов и запросы в отчёт не записываются.
 
-**Установка и обновление.** На OMP 19.7.1 без второй копии выполни команды ниже. При обновлении через Marketplace вместо них используй `omp plugin marketplace update omp-nav-lens`, затем `omp plugin upgrade omp-nav-lens@omp-nav-lens --scope user`. При ручной установке сначала проверь хеш `.tgz`, распакуй в новый постоянный каталог и замени только свою ссылку через `omp plugin uninstall omp-nav-lens` и `omp plugin link .` из нового `package`.
+**Совместимость.** Выпуск рассчитан на отдельный OMP 19.8.8 под Windows. Сохранены 19.6.0, 19.6.1, 19.7.1 и 19.8.6. На незнакомой версии `assist` не включится.
+
+**Первая установка через Marketplace.** Сначала убедись, что нет другой копии.
 
 ```sh
 omp plugin marketplace add https://github.com/narimanisakhanov-creator/omp-nav-lens/releases/latest/download/marketplace.json
 omp plugin install omp-nav-lens@omp-nav-lens
 ```
 
-**Первое действие.** Перезапусти OMP, введи `/nav-lens ru`, затем `/nav-lens health`. Ожидай `observe` и «Мониторинг: работает». После навигации по коду `/nav-lens report` разделит возможное и фактическое сокращение текста.
+**Обновление.** Вместо установки выполни `omp plugin marketplace update omp-nav-lens`, затем `omp plugin upgrade omp-nav-lens@omp-nav-lens --scope user`. При ручной установке сначала проверь хеш нового `.tgz`, распакуй в новый постоянный каталог и замени только свою прежнюю ссылку через `omp plugin uninstall omp-nav-lens` и `omp plugin link .` из нового `package`.
 
-**Ограничения и проверка.** Отчёт не доказывает экономию токенов или денег. Проверки: локальные сценарии OMP с заданными ответами без модели, установка из архива, обновление и удаление в отдельном профиле. Файлы: `marketplace.json`, `omp-nav-lens-0.3.0.tgz`, `omp-nav-lens-0.3.0-source.zip` и `SHA256SUMS` для сверки первых трёх.
+Перезапусти OMP, введи `/nav-lens ru`, затем `/nav-lens health`. Ожидай `observe` и «Мониторинг: работает». В обоих режимах проверка ревизии читает до 16 исходных файлов с совпадениями, не более 256 КиБ суммарно на поиск. Это снимок при завершении поиска, а не блокировка файлов. Распознавание чувствительных запросов эвристическое. Если нужен неизменный контекст, оставь `observe`.
+
+**Проверки и файлы.** Сценарии с реальными инструментами OMP, заданными ответами локального провайдера и сверкой истории не доказывают качество модели или экономию денег. Установка, обновление и удаление проверяются в отдельных профилях. Для каталога `marketplace.json`, пакета `omp-nav-lens-0.4.0.tgz` и исходников `omp-nav-lens-0.4.0-source.zip` контрольные суммы приведены в `SHA256SUMS`.
 
 ## English
 
-**Who it helps.** If you use Oh My Pi for code, see how much `grep` text repeats before you opt into folding. Commands now speak English and Russian. Marketplace installs from a Git tag pinned to the full commit SHA.
+When reviewing code in Oh My Pi, two identical `grep` results can mean different things. `assist` now keeps both results in full when matched files change, even outside the matching lines, or the scope, filters or line ranges differ. Recognized checks for authentication, permissions, policy, configuration and runtime flags stay verbatim too.
 
-**Compatibility.** Standalone OMP 19.7.1 was exercised on Windows in isolated profiles. Manual installation retains previously verified 19.6.0 and 19.6.1 support. Other builds cannot enable `assist`.
+A short marker identifies the query, target and options. A controller failure or insufficient evidence for a pair leaves the original result intact. `/nav-lens report` now breaks down repeated results and LSP failures without storing queries or file fingerprints.
 
-**Install or update.** On OMP 19.7.1 with no second copy, run the commands below. For an existing Marketplace install, run `omp plugin marketplace update omp-nav-lens` then `omp plugin upgrade omp-nav-lens@omp-nav-lens --scope user` instead. For a manual update, verify the `.tgz` hash, extract to a new permanent directory and replace only your own link using `omp plugin uninstall omp-nav-lens` then `omp plugin link .` from the new `package` directory.
+**Compatibility.** This release targets standalone OMP 19.8.8 on Windows and retains 19.6.0, 19.6.1, 19.7.1 and 19.8.6. Unknown builds cannot enable `assist`.
+
+**First Marketplace install.** Check that no other copy is installed.
 
 ```sh
 omp plugin marketplace add https://github.com/narimanisakhanov-creator/omp-nav-lens/releases/latest/download/marketplace.json
 omp plugin install omp-nav-lens@omp-nav-lens
 ```
 
-**First action.** Restart OMP, run `/nav-lens en`, then `/nav-lens health`. Expect `observe` and “Monitoring: active”. After navigating code, `/nav-lens report` separates possible and actual text reduction.
+**Update.** Instead of installing again, run `omp plugin marketplace update omp-nav-lens`, then `omp plugin upgrade omp-nav-lens@omp-nav-lens --scope user`. For a manual update, verify the new `.tgz` checksum, extract to a fresh permanent directory and replace only your own old link with `omp plugin uninstall omp-nav-lens` and `omp plugin link .` from the new `package` directory.
 
-**Limits and checks.** The report does not prove token or financial savings. Checks include scripted offline OMP scenarios without a model, archive installation, upgrade and removal in disposable profiles. Files: `marketplace.json`, `omp-nav-lens-0.3.0.tgz`, `omp-nav-lens-0.3.0-source.zip` and `SHA256SUMS` covering the first three.
+Restart OMP, run `/nav-lens en`, then `/nav-lens health`. Expect `observe` and “Monitoring: active”. Both modes read up to 16 matched source files, 256 KiB combined per search, to check revisions. This is a snapshot at tool completion, not a file lock. Detection of sensitive searches is heuristic. Leave `observe` on when you need unchanged context.
+
+**Checks and files.** Controlled comparisons use real OMP tools, scripted loopback replies and the original history, not a live model or billing estimates. Installation, upgrade and removal use disposable profiles. `SHA256SUMS` covers the catalog `marketplace.json`, package `omp-nav-lens-0.4.0.tgz` and source archive `omp-nav-lens-0.4.0-source.zip`.

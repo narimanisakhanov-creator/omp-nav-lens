@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { ensureRoot } from './health.js';
-import { FAMILIES, KEYS } from './metrics.js';
+import { FAMILIES, KEYS, DETAIL_KEYS } from './metrics.js';
 import { assess } from './policy.js';
 
 const databaseLimit = 32 * 1024 * 1024;
@@ -16,6 +16,7 @@ const format = 'omp-nav-lens/1';
 const fields = ['day', 'id', 'session', 'role', 'family', 'mode', 'metrics'];
 const pseudonym = /^[0-9a-f]{32}$/;
 const metricKeys = new Set(KEYS);
+const acceptedKeys = new Set([...KEYS, ...DETAIL_KEYS]);
 const digest = text => createHash('sha256').update(text).digest('hex');
 const isoDay = date => date.toISOString().slice(0, 10);
 const shift = (day, offset) => isoDay(new Date(Date.parse(day) + offset * 86400000));
@@ -40,9 +41,9 @@ function keys(object) {
   }
   return names;
 }
-function validate(metrics) {
+function validate(metrics, allowed) {
   for (const key of keys(metrics)) {
-    check(metricKeys.has(key) && Number.isSafeInteger(metrics[key]) && metrics[key] >= 0);
+    check(allowed.has(key) && Number.isSafeInteger(metrics[key]) && metrics[key] >= 0);
   }
   return metrics;
 }
@@ -55,7 +56,7 @@ function validateRow(row, today) {
   check(validDay(row.day) && row.day <= today);
   for (const value of [row.id, row.session]) check(typeof value === 'string' && pseudonym.test(value));
   dimensions(row);
-  validate(row.metrics);
+  validate(row.metrics, acceptedKeys);
 }
 function add(target, delta, sign = 1) {
   for (const key of Object.keys(delta)) {
@@ -64,7 +65,7 @@ function add(target, delta, sign = 1) {
     target[key] = n;
   }
 }
-const counters = text => validate(JSON.parse(text));
+const counters = (text, allowed = metricKeys) => validate(JSON.parse(text), allowed);
 
 // Both runtimes expose synchronous statements. Never hold a transaction across an await,
 // and never sleep in SQLite (including Bun's default busy handler).
@@ -172,14 +173,39 @@ function apply(db, rows, { floor, today, updated }, exporting) {
       if (day < floor || !insert.run(id, day).changes) continue;
       changed.add(day);
       session.run(day, row.session, Number(role === 'main' && metrics.code > 0));
-      add(balance, metrics);
       const key = `${day}:${role}:${family}:${mode}`;
       if (!groups.has(key)) groups.set(key, { args: [day, role, family, mode], delta: {} });
       add(groups.get(key).delta, metrics);
     }
     const load = db.prepare('SELECT metrics FROM buckets WHERE day=? AND role=? AND family=? AND mode=?');
     const save = db.prepare('INSERT OR REPLACE INTO buckets VALUES (?, ?, ?, ?, ?, ?)');
+    let loadDetails, saveDetails, detailBalance;
     for (const { args, delta } of groups.values()) {
+      let extra;
+      for (const key of Object.keys(delta)) {
+        if (!DETAIL_KEYS.has(key)) continue;
+        extra ??= {};
+        extra[key] = delta[key];
+        delete delta[key];
+      }
+      if (extra) {
+        // The small set of non-empty day buckets is the source of truth even
+        // after an old process prunes days. Fail before any overflow is committed.
+        if (!detailBalance) {
+          ensureDetails(db);
+          detailBalance = {};
+          for (const row of db.prepare('SELECT metrics FROM bucket_details').all()) {
+            add(detailBalance, counters(row.metrics, DETAIL_KEYS));
+          }
+        }
+        add(detailBalance, extra);
+        loadDetails ??= db.prepare('SELECT metrics FROM bucket_details WHERE day=? AND role=? AND family=? AND mode=?');
+        saveDetails ??= db.prepare('INSERT OR REPLACE INTO bucket_details VALUES (?, ?, ?, ?, ?)');
+        const last = loadDetails.get(...args);
+        if (last) add(extra, counters(last.metrics, DETAIL_KEYS));
+        saveDetails.run(...args, JSON.stringify(extra));
+      }
+      add(balance, delta);
       const before = load.get(...args);
       if (before) add(delta, counters(before.metrics));
       save.run(...args, JSON.stringify(delta), updated);
@@ -199,17 +225,37 @@ function apply(db, rows, { floor, today, updated }, exporting) {
   }
 }
 
+function hasDetails(db) {
+  return !!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='bucket_details'").get();
+}
+
+// A full, older store must remain readable without allocating any pages.
+// Link expiry to the last session of a day, not INSERT OR REPLACE on buckets.
+function ensureDetails(db) {
+  if (hasDetails(db)) return;
+  db.exec(`CREATE TABLE bucket_details(
+    day TEXT, role TEXT, family TEXT, mode TEXT, metrics TEXT NOT NULL,
+    PRIMARY KEY(day,role,family,mode)) WITHOUT ROWID;
+    CREATE TRIGGER expire_details AFTER DELETE ON sessions
+    WHEN NOT EXISTS (SELECT 1 FROM sessions WHERE day=OLD.day)
+    BEGIN DELETE FROM bucket_details WHERE day=OLD.day; END`);
+}
+
 function aggregate(db, from, to) {
   const { sessions, relevant } = db.prepare(`SELECT count(DISTINCT session) AS sessions,
     count(DISTINCT CASE WHEN relevant THEN session END) AS relevant FROM sessions WHERE day BETWEEN ? AND ?`).get(from, to);
   const totals = {}, byRole = { main: {}, sub: {} }, byMode = { observe: {}, assist: {} }, byFamily = {};
   const mainByMode = { observe: {}, assist: {} };
   let updated = null;
-  for (const row of db.prepare('SELECT * FROM buckets WHERE day BETWEEN ? AND ?').all(from, to)) {
+  const query = hasDetails(db) ? `SELECT b.*, d.metrics AS extra FROM buckets b
+      LEFT JOIN bucket_details d USING(day,role,family,mode) WHERE b.day BETWEEN ? AND ?`
+    : 'SELECT * FROM buckets WHERE day BETWEEN ? AND ?';
+  for (const row of db.prepare(query).all(from, to)) {
     dimensions(row);
     check(new Date(row.updated).toISOString() === row.updated, 'STORAGE');
     if (!updated || row.updated > updated) updated = row.updated;
     const metrics = counters(row.metrics);
+    if (row.extra != null) add(metrics, counters(row.extra, DETAIL_KEYS));
     add(totals, metrics);
     add(byRole[row.role], metrics);
     add(byFamily[row.family] ??= {}, metrics);
@@ -240,18 +286,26 @@ async function stage(db, dir, clock, entry) {
   check(manual ? start === '' : ['daily', 'weekly'].includes(kind) && validDay(start), 'STORAGE');
   const file = join(dir, manual ? 'export.json' : `${kind}-${start}.json`);
   entry.file = file;
+  const from = manual ? clock.floor : start;
+  const to = manual ? clock.today : kind === 'weekly' ? shift(start, 6) : start;
   const info = await metadata(file);
   entry.info = info;
   let before = null;
   if (info) {
     check(info.isFile() && info.nlink === 1 && info.size <= reportLimit, 'REPORT');
-    before = digest(await readFile(file));
+    const data = await readFile(file);
+    before = digest(data);
     check(before === job.digest || before === job.prepared, 'REPORT');
-    if (!job.dirty) return;
+    if (!job.dirty) {
+      // A 0.2.1 writer can publish a valid digest without the extra counters.
+      // Repair only owned, incomplete reports on startup, never unrelated files.
+      if (Object.keys(JSON.parse(data).totals).some(key => DETAIL_KEYS.has(key))) return;
+      const available = await retry(() => hasDetails(db) &&
+        db.prepare('SELECT 1 FROM bucket_details WHERE day BETWEEN ? AND ? LIMIT 1').get(from, to));
+      if (!available) return;
+    }
   }
   entry.before = before;
-  const from = manual ? clock.floor : start;
-  const to = manual ? clock.today : kind === 'weekly' ? shift(start, 6) : start;
   const report = await transaction(db, () => {
     const current = db.prepare('SELECT revision FROM reports WHERE kind=? AND start=?').get(kind, start);
     if (current?.revision === job.revision) return aggregate(db, from, to);
@@ -379,7 +433,7 @@ async function publish(db, dir, clock, initial) {
 
 export function openStore(directory, { retention = 30, now = () => new Date() } = {}) {
   const dir = resolve(directory);
-  let db, root, closed = false, initial = true, tail = Promise.resolve();
+  let db, root, scannedVersion, closed = false, initial = true, tail = Promise.resolve();
   async function run(rows, period, exporting) {
     check(!closed, 'STORAGE');
     check(Number.isInteger(retention) && retention >= 1 && retention <= 365);
@@ -396,8 +450,15 @@ export function openStore(directory, { retention = 30, now = () => new Date() } 
       db = await connect(dir);
     }
     await transaction(db, () => apply(db, rows, clock, exporting));
+    // Check for older publishers on explicit reads, not on each batch flush.
+    let rescan = initial;
+    if (initial || !rows.length) {
+      const version = await retry(() => db.prepare('PRAGMA data_version').get().data_version);
+      rescan ||= version !== scannedVersion;
+      scannedVersion = version;
+    }
     let publication;
-    try { publication = await publish(db, dir, clock, initial); }
+    try { publication = await publish(db, dir, clock, rescan); }
     catch { publication = { failed: true, rescan: true }; }
     initial = publication.rescan;
     if (exporting) {

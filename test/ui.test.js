@@ -80,6 +80,64 @@ test('сводки привязаны к выбранному периоду и 
   assert.match(all, /решение.*недел/i);
 });
 
+test('reports explain all repeats but break down only main-agent LSP failures in both languages', () => {
+  const primary = { calls: 14, grep: 5, read: 3, lsp: 6, errors: 3, lspErrors: 3,
+    lspFailSymbol: 2, lspOp_references: 2, lspLangPython: 2 };
+  const secondary = { calls: 3, grep: 1, lsp: 2, errors: 2, lspErrors: 2,
+    lspFailSymbol: 2, lspOp_hover: 2, lspLangJS: 2 };
+  const totals = { ...primary, ...secondary, calls: 17, grep: 6, lsp: 8, errors: 5, lspErrors: 5, lspFailSymbol: 4,
+    repeatResults: 9, repeatReadExact: 3, repeatSubExact: 1, repeatUnsupported: 2, repeatNoPair: 1, repeatCandidate: 1 };
+  const data = { ...report, totals, byRole: { main: primary, sub: secondary }, byMode: { observe: totals }, byFamily: { sol: totals } };
+  const ru = render('week', { ...state, report: data, decision: assess(data) });
+  assert.match(ru, /Тот же текст — чтение: 3 · grep субагента: 1 .*защищённый поиск: 2 .*нет безопасной пары.*изменение файла.*: 1 · допущено: 1 · без разбора: 1/);
+  assert.match(ru, /Основной агент · ошибок LSP: 3 из 6/);
+  assert.match(ru, /Причины — неверная строка символа: 2 · без разбора: 1/);
+  assert.match(ru, /По файлам — Python: 2 · без разбора: 1/);
+  assert.match(ru, /По действиям — references: 2 · без разбора: 1/);
+  assert.match(ru, /Совет: .*строку/);
+  const en = render('week', { ...state, report: data, language: 'en', decision: assess(data, 'en') });
+  assert.match(en, /Identical text — read: 3 · subagent grep: 1 .*protected search: 2 .*no safe pair.*file change.*: 1 · eligible: 1 · no breakdown: 1/);
+  assert.match(en, /Main agent · LSP errors: 3 of 6/);
+  assert.match(en, /Reasons — symbol not found on line: 2 · no breakdown: 1/);
+  assert.match(en, /By file type — Python: 2 · no breakdown: 1/);
+  assert.match(en, /By action — references: 2 · no breakdown: 1/);
+  assert.match(en, /Tip: .*line.*symbol/);
+  assert.doesNotMatch(en, /[а-яё]|undefined|NaN|hover:|JS\/JSX:/iu);
+});
+
+test('legacy totals without detail are not attributed to a specific cause', () => {
+  const totals = { calls: 5, grep: 3, repeatResults: 2, lsp: 2, errors: 1, lspErrors: 1 };
+  const data = { ...report, totals, byRole: { main: totals }, byMode: { observe: totals }, byFamily: { sol: totals } };
+  const ru = render('report', { ...state, report: data, decision: assess(data) });
+  assert.match(ru, /Тот же текст — без разбора: 2/);
+  assert.match(ru, /Причины — без разбора: 1/);
+  assert.doesNotMatch(ru, /безопасной пары|чтение:/);
+  const en = render('report', { ...state, report: data, language: 'en', decision: assess(data, 'en') });
+  assert.match(en, /Identical text — no breakdown: 2/);
+  assert.match(en, /Reasons — no breakdown: 1/);
+  assert.doesNotMatch(en, /[а-яё]|undefined|NaN|safe pair|timeout/iu);
+});
+
+test('LSP tips distinguish missing servers, timeouts and unassigned output', () => {
+  for (const [reason, ru, en] of [
+    ['lspFailUnavailable', /маркер проекта/, /project marker/],
+    ['lspFailTimeout', /индексации/, /indexing/],
+    ['lspFailUnknown', /по одной команде/, /one LSP command/],
+  ]) {
+    const totals = { calls: 1, lsp: 1, errors: 1, lspErrors: 1, [reason]: 1, lspLangUnknown: 1, lspOp_other: 1 };
+    const data = { ...report, totals, byRole: { main: totals }, byMode: { observe: totals }, byFamily: { sol: totals } };
+    const text = render('today', { ...state, report: data, language: 'en', decision: assess(data, 'en') });
+    assert.match(text, en);
+    assert.match(text, /By file type — no file: 1/);
+    assert.match(text, /By action — other: 1/);
+    assert.doesNotMatch(text, /[а-яё]|undefined|no breakdown/iu);
+    const localized = render('today', { ...state, report: data, decision: assess(data) });
+    assert.match(localized, ru);
+    assert.match(localized, /По файлам — без файла: 1/);
+    assert.match(localized, /По действиям — прочие: 1/);
+  }
+});
+
 test('совет по шумному поиску учитывает наличие LSP, но не обещает работающий сервер', () => {
   const totals = { noisy: 3, grep: 3, calls: 3 };
   const byMode = { observe: totals, assist: {} };

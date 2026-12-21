@@ -3,6 +3,7 @@ import { chmod, link, mkdtemp, mkdir, open as openFile, readFile, readdir, renam
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { hash } from 'node:crypto';
 import test from 'node:test';
 import { Worker } from 'node:worker_threads';
 import { openStore } from '../src/store.js';
@@ -70,6 +71,109 @@ test('deduplicates across batches and restarts, splitting totals without inflati
   for (const fragment of [hex(123), hex(3), '"id"', '"session"', path]) assert.ok(!text.includes(fragment));
 });
 
+test('extended counters survive restart and an older writer without entering its closed vocabulary', async t => {
+  const { dir, open, read } = await fixture(t);
+  const store = open();
+  const direct = row(10, { metrics: { calls: 1, repeatResults: 1, repeatReadExact: 1 } });
+  await store.ingest([direct, direct, row(11, { role: 'sub', metrics: { repeatSubExact: 1, repeatResults: 1 } })]);
+  await store.close();
+  const previous = new DatabaseSync(join(dir, dbName));
+  try {
+    for (const { metrics } of previous.prepare('SELECT metrics FROM buckets UNION ALL SELECT metrics FROM balance').all()) {
+      assert.doesNotMatch(metrics, /repeatReadExact|repeatSubExact/);
+    }
+    previous.exec(`UPDATE buckets SET metrics='{"calls":2,"repeatResults":1}' WHERE role='main';
+      UPDATE balance SET metrics='{"calls":2,"repeatResults":2}'`);
+  } finally { previous.close(); }
+  const next = open();
+  const result = await next.ingest([direct, row(12, { metrics: { calls: 1, lspErrors: 1,
+    lspFailSymbol: 1, lspLangPython: 1, lspOp_references: 1 } })]);
+  assert.equal(result.totals.calls, 3);
+  assert.equal(result.byRole.main.repeatReadExact, 1);
+  assert.equal(result.mainByMode.observe.lspLangPython, 1);
+  assert.equal(result.byFamily.astra.repeatSubExact, 1);
+  assert.equal(result.byMode.observe.lspOp_references, 1);
+  await next.exportReport();
+  for (const file of [daily, weekly, 'export.json']) assert.deepEqual((await read(file)).totals, result.totals);
+  await assert.rejects(next.ingest([row(13, { metrics: { lspOp_private: 1 } })]), { code: 'INVALID' });
+  await next.close();
+  const later = open({ now: () => new Date('2027-02-01T00:00:00Z') });
+  assert.deepEqual((await later.view('all')).totals, {});
+  const db = new DatabaseSync(join(dir, dbName), { readOnly: true });
+  try { assert.equal(db.prepare('SELECT count(*) AS n FROM bucket_details').get().n, 0); }
+  finally { db.close(); }
+});
+test('an old process cannot resurrect classifications after pruning and republishing a day', async t => {
+  const { dir, open, read } = await fixture(t);
+  const store = open();
+  await store.ingest([row(1, { metrics: { calls: 1, repeatResults: 1, repeatReadExact: 1 } })]);
+  await store.close();
+  const previous = new DatabaseSync(join(dir, dbName));
+  try {
+    const repaired = open();
+    await repaired.view('today');
+    for (const name of [daily, weekly]) {
+      const snapshot = await read(name);
+      delete snapshot.totals.repeatReadExact;
+      const body = JSON.stringify(snapshot);
+      await writeFile(join(dir, name), body);
+      previous.prepare('UPDATE reports SET digest=?, dirty=0 WHERE kind=?').run(hash('sha256', body), snapshot.period);
+    }
+    await repaired.view('today');
+    await repaired.close();
+    for (const name of [daily, weekly]) assert.equal((await read(name)).totals.repeatReadExact, 1);
+    previous.exec(`DELETE FROM seen; DELETE FROM sessions; DELETE FROM buckets; UPDATE balance SET metrics='{}'`);
+  } finally { previous.close(); }
+  const late = await open().ingest([row(2, { metrics: { calls: 1, repeatResults: 1, repeatNoPair: 1 } })]);
+  assert.deepEqual(late.totals, { calls: 1, repeatResults: 1, repeatNoPair: 1 });
+});
+
+test('a detail overflow across families cannot leave a committed event', async t => {
+  const { open } = await fixture(t);
+  const store = open();
+  await store.ingest([row(1, { metrics: { repeatSize: Number.MAX_SAFE_INTEGER } })]);
+  await assert.rejects(store.ingest([row(2, { family: 'other', metrics: { repeatSize: 1 } })]), { code: 'LIMIT' });
+  await store.close();
+  const reopened = open();
+  assert.equal((await reopened.view('today')).totals.repeatSize, Number.MAX_SAFE_INTEGER);
+  assert.equal((await reopened.ingest([row(2)])).totals.calls, 1);
+});
+
+test('a full pre-extension store can reclaim expired pages before adding breakdowns', async t => {
+  const { dir, open } = await fixture(t);
+  const store = open();
+  await store.ingest([row(1)]);
+  await store.close();
+  const db = new DatabaseSync(join(dir, dbName));
+  try {
+    db.exec('VACUUM');
+    // One WITHOUT ROWID tree: no duplicate overflow allocation in a secondary index.
+    const insert = db.prepare('INSERT INTO sessions VALUES (?, ?, 0)');
+    const count = () => db.prepare('PRAGMA page_count').get().page_count;
+    const size = db.prepare('PRAGMA page_size').get().page_size;
+    const capacity = 32 * 1024 * 1024 / size;
+    db.exec(`PRAGMA max_page_count=${capacity}`);
+    db.exec('BEGIN');
+    let id = 100;
+    while (count() < capacity - 4) {
+      const chunk = Math.min(256, capacity - count() - 3);
+      insert.run(today, hex(id++).padEnd(chunk * (size - 4), 'a'));
+    }
+    db.exec('COMMIT');
+    while (count() < capacity) insert.run(today, hex(id++).padEnd(size - 4, 'a'));
+    assert.equal(count(), capacity);
+    assert.equal(db.prepare('PRAGMA freelist_count').get().freelist_count, 0);
+  } finally { db.close(); }
+  const reader = open();
+  assert.equal((await reader.view('all')).totals.calls, 1);
+  await reader.close();
+  const later = open({ now: () => new Date('2027-02-01T00:00:00Z') });
+  const report = await later.view('all');
+  assert.deepEqual(report.totals, {});
+  assert.equal(report.publicationError, undefined);
+  const after = await later.ingest([row(3, { day: '2027-02-01', metrics: { repeatReadExact: 1, repeatResults: 1 } })]);
+  assert.equal(after.totals.repeatReadExact, 1);
+});
 test('main error shares exclude subagents in both directions, including on disk', async t => {
   const { open, read } = await fixture(t);
   const store = open();

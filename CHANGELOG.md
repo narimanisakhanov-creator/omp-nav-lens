@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0
+
+- `assist` now checks both original events, matched file revisions and the effective search scope. It keeps partial results and detected security, policy and configuration checks in full. Markers name the query and scope; a controller failure leaves the original context intact.
+- Added repeat and LSP breakdowns without storing queries or file fingerprints, plus a controlled full-request comparison (`npm run paired`). Added standalone OMP 19.8.6 and 19.8.8. `observe` is still the default.
+- `assist` сверяет оба события, ревизии файлов и область поиска. Неполные результаты и распознанные проверки безопасности, политик и настроек остаются целиком. В пометке видны запрос и цель. При сбое контроллера контекст не меняется.
+- В отчётах появились причины повторов и ошибок LSP без сохранения запросов и отпечатков файлов. Добавлены парный эксперимент (`npm run paired`) и поддержка OMP 19.8.6 и 19.8.8. Стартовый режим — `observe`.
+
 ## 0.3.0
 
 - Switch command messages with `/nav-lens en` or `/nav-lens ru`, or set `NAV_LENS_LANG` before startup. Stored report data and default `observe` behavior are unchanged.

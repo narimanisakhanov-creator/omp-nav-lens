@@ -6,6 +6,22 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
+test('a denied source read cannot produce a revision and does not block the host', async () => {
+  const moduleUrl = new URL('../src/revision.js', import.meta.url);
+  const code = `
+    import { fileRevision } from ${JSON.stringify(moduleUrl.href)};
+    import assert from 'node:assert/strict';
+    assert.equal(process.permission.has('fs.read', 'test/permission.test.js'), false);
+    assert.equal(fileRevision(process.cwd(), { files: ['test/permission.test.js'] }), undefined);
+    console.log('continued');`;
+  // External preloads are intentionally outside the child's source-only permission scope.
+  const { SystemRoot, WINDIR, PATH } = process.env;
+  const run = spawnSync(process.execPath, ['--permission', '--allow-fs-read=src', '--input-type=module', '-e', code],
+    { cwd: fileURLToPath(new URL('../', import.meta.url)), env: { SystemRoot, WINDIR, PATH },
+      encoding: 'utf8', windowsHide: true });
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.stdout.trim(), 'continued');
+});
 test('read-only Node permission scope: no writes or assist, process continues', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'nav-denied-'));
   t.after(() => rm(dir, { recursive: true, force: true }));

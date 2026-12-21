@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 const codes = new Set(['INVALID', 'BUSY', 'LIMIT', 'STORAGE', 'REPORT', 'HANDLER', 'VERSION', 'INCOMPATIBLE', 'QUEUE']);
 export const safeCode = code => codes.has(code) ? code : 'STORAGE';
 
-const supported = new Set(['19.6.0', '19.6.1', '19.7.1']);
+const supported = new Set(['19.6.0', '19.6.1', '19.7.1', '19.8.6', '19.8.8']);
 export function checkVersion(stdout) {
   const version = /^omp\/(\d{1,4}\.\d{1,4}\.\d{1,4})$/.exec(stdout.trim())?.[1] ?? '?';
   return { version, compatible: supported.has(version) };

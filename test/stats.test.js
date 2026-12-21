@@ -66,8 +66,9 @@ test('empty navigation, missing servers and failed requests are separate observa
     { errors: 1, lspErrors: 1, lspUnavailable: 1, lspNav: 1, lspEmpty: 0 });
   check(lookup('definition', 'Bad input', { success: false }), { lspErrors: 1, lspEmpty: 0, lspUnavailable: 0 });
   check(lookup('references', 'Found 2 references'), { lspEmpty: 0, lspErrors: 0, code: 1 });
+  const trace = { v: 1, history: ['RunStart', 'CmdStart', 'Output', 'CmdEnd', 'RunEnd'].map(kind => ({ kind })) };
   const mounted = stats.record({ toolName: 'bash', content: text('No language server for app.ts'),
-    details: { toolCommands: [{ tool: 'lsp', mode: 'execute', exitCode: 0,
+    details: { trace, toolCommands: [{ tool: 'lsp', mode: 'execute', exitCode: 0,
       inner: { action: 'definition', success: false } }] } }, active);
   check(mounted, { lspErrors: 1, lspUnavailable: 1, lspEmpty: 0 });
 });
@@ -106,9 +107,32 @@ test('repeat queries ignore intent but compare only the latest successful text f
   check(stats.record(grep, active), { repeatGrep: 1, repeatResults: 0 });
   const read = { toolName: 'read', input: { path: 'app.ts' }, content: text('цена') };
   check(stats.record(read, active), { repeatRead: 0, repeatResults: 0 });
-  check(stats.record(read, active), { repeatRead: 1, repeatResults: 1 });
+  check(stats.record(read, active), { repeatRead: 1, repeatResults: 1, repeatReadExact: 1 });
   check(stats.record({ ...read, input: { path: 'app.ts:1-5' } }, active), { repeatRead: 0 });
   check(stats.record({ ...read, content: [...text('це'), ...text('на')] }, active), { repeatRead: 1, repeatResults: 0 });
   for (let i = 0; i < 1024; i++) stats.record({ ...read, input: { path: `f${i}.ts` } }, active);
   check(stats.record(read, active), { repeatRead: 0, repeatResults: 0 });
+});
+
+test('scope and future filter options cannot inflate the identical-result counters', () => {
+  const stats = createStats();
+  for (const [cwd, scopePath, include] of [['one', 'src', '*.ts'], ['two', 'src', '*.ts'],
+    ['two', 'src/lib', '*.ts'], ['two', 'src/lib', '*.tsx']]) {
+    const input = { ...grep.input, include };
+    const details = { ...grep.details, cwd, scopePath };
+    check(stats.record({ ...grep, input, details }, active), { repeatGrep: 0, repeatResults: 0 });
+    check(stats.record({ ...grep, input: { include, ...grep.input, i: 'recheck' }, details }, active),
+      { repeatGrep: 1, repeatResults: 1 });
+  }
+});
+
+test('exact reads take precedence over subagent grep attribution, including non-code reads', () => {
+  const stats = createStats();
+  const read = { toolName: 'read', input: { path: 'report.md' }, content: text('цена') };
+  for (const event of [read, grep]) {
+    check(stats.record(event, active, 'sub'), { repeatResults: 0, repeatReadExact: 0, repeatSubExact: 0 });
+  }
+  check(stats.record(read, active, 'sub'), { repeatResults: 1, repeatReadExact: 1, repeatSubExact: 0 });
+  check(stats.record(grep, active, 'sub'), { repeatResults: 1, repeatReadExact: 0, repeatSubExact: 1 });
+  check(stats.record({ ...grep, content: text('other') }, active, 'sub'), { repeatResults: 0, repeatSubExact: 0 });
 });

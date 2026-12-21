@@ -1,6 +1,12 @@
-import { FAMILIES } from './metrics.js';
+import { FAMILIES, REPEATS, REASONS, LANGUAGES, OPERATIONS } from './metrics.js';
 
 const ru = {
+  language: 'ru', identical: 'Тот же текст', unclassified: 'без разбора',
+  mainErrors: 'Основной агент · ошибок LSP', of: 'из', reasons: 'Причины', files: 'По файлам', actions: 'По действиям',
+  checkProject: 'Проверьте маркер проекта и сервер для конкретного файла. Общий status не проверяет файл.',
+  checkLine: 'Сверьте строку с текущим файлом через read и укажите точный символ.',
+  checkIndex: 'Проверьте lsp status. Повторяйте чтение только при подтверждённой индексации.',
+  isolate: 'Для диагностики запускайте по одной команде LSP: общий вывод не определяет причину.',
   help: `/nav-lens — текущая сессия и решение за неделю
 /nav-lens ru | en — язык сообщений в этом экземпляре OMP
 /nav-lens today | week | report — сегодня, неделя или весь период (UTC)
@@ -38,6 +44,12 @@ const ru = {
 };
 
 const en = {
+  language: 'en', identical: 'Identical text', unclassified: 'no breakdown',
+  mainErrors: 'Main agent · LSP errors', of: 'of', reasons: 'Reasons', files: 'By file type', actions: 'By action',
+  checkProject: 'Check the project marker and language server for the specific file. General status does not check the file.',
+  checkLine: 'Use read to verify the line in the current file and specify the exact symbol.',
+  checkIndex: 'Check lsp status. Retry the lookup only if indexing is confirmed.',
+  isolate: 'Run one LSP command at a time to diagnose failures. Combined output does not identify the cause.',
   help: `/nav-lens — current session and weekly decision
 /nav-lens ru | en — switch message language in this OMP instance
 /nav-lens today | week | report — today, this week or all retained data (UTC)
@@ -92,8 +104,25 @@ function navigation(lines, m, t) {
   );
 }
 
+function breakdown(lines, title, labels, m, total, t) {
+  if (!total) return;
+  const parts = [];
+  let rest = total;
+  for (const [key, label] of Object.entries(labels)) {
+    if (!m[key]) continue;
+    parts.push(`${label[t.language]}: ${m[key]}`);
+    rest -= m[key];
+  }
+  if (rest > 0) parts.push(`${t.unclassified}: ${rest}`);
+  lines.push(`${title} — ${parts.join(' · ')}`);
+}
+
 function advice(m, t) {
-  if (m.lspUnavailable || m.lspErrors) return t.checkServer;
+  if (m.lspFailUnavailable || m.lspUnavailable) return t.checkProject;
+  if (m.lspFailSymbol) return t.checkLine;
+  if (m.lspFailTimeout) return t.checkIndex;
+  if (m.lspFailUnknown) return t.isolate;
+  if (m.lspErrors) return t.checkServer;
   if (m.lspEmpty) return t.checkSymbol;
   if (m.noisy) return m.lspAvailable ? t.references : t.narrow;
   if (m.large) return t.range;
@@ -116,6 +145,14 @@ function summary(lines, report, error, t) {
     `${t.agents}: ${byRole.main?.calls ?? 0} · ${t.sub}: ${byRole.sub?.calls ?? 0}`,
     `${t.modes} — observe: ${byMode.observe?.calls ?? 0} · assist: ${byMode.assist?.calls ?? 0}`,
   );
+  breakdown(lines, t.identical, REPEATS, m, m.repeatResults, t);
+  const primary = byRole.main;
+  if (primary?.lsp) {
+    lines.push(`${t.mainErrors}: ${primary.lspErrors ?? 0} ${t.of} ${primary.lsp}`);
+    breakdown(lines, t.reasons, REASONS, primary, primary.lspErrors, t);
+    breakdown(lines, t.files, LANGUAGES, primary, primary.lspErrors, t);
+    breakdown(lines, t.actions, OPERATIONS, primary, primary.lspErrors, t);
+  }
   const families = [];
   for (const name of FAMILIES) {
     const calls = byFamily[name]?.calls;

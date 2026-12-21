@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { hash } from 'node:crypto';
 import { once } from 'node:events';
@@ -16,6 +17,30 @@ const packageDir = resolve(process.env.NAV_LENS_PACKAGE || fileURLToPath(new URL
 const provider = 'nav-lens-rig';
 const modelId = 'scripted';
 const tools = ['read', 'grep', 'bash', 'lsp', 'glob', 'eval', 'task'];
+
+// Decode the provider's marker independently of the extension. Never print its input on failure.
+export function assertDuplicate(content, args, where) {
+  const prefix = '[Nav Lens: exact duplicate grep ';
+  assert.ok(typeof content === 'string' && content.startsWith(prefix) && content.endsWith(']'), where);
+  let query;
+  try { query = JSON.parse(content.slice(prefix.length, -1)); } catch { assert.fail(`${where}: invalid marker JSON`); }
+  const expected = { pattern: args.pattern, path: args.path ?? '.' };
+  for (const key of ['case', 'gitignore', 'skip']) if (args[key] != null) expected[key] = args[key];
+  assert.ok(query && typeof query === 'object' && Object.keys(query).length === Object.keys(expected).length &&
+    Object.entries(expected).every(([key, value]) => query[key] === value), `${where}: wrong marker query`);
+}
+
+export function assertPrivate(mode, run, controls) {
+  assert.ok(run.daily && run.weekly && run.notices.length, `${mode}: missing publication or notices`);
+  const artifacts = { daily: run.daily, weekly: run.weekly, notices: run.notices };
+  if (run.report) artifacts.report = run.report;
+  for (const [kind, artifact] of Object.entries(artifacts)) {
+    const serialized = JSON.stringify(artifact);
+    for (const value of controls) {
+      assert.ok(!serialized.includes(JSON.stringify(value).slice(1, -1)), `${mode}: fixture data leaked into ${kind}`);
+    }
+  }
+}
 
 async function fixtures(cwd, files) {
   for (const [name, content] of Object.entries(files)) {
@@ -67,33 +92,38 @@ async function workspace(root, cwd, { commands, config, withExtension }, baseUrl
   return options;
 }
 
-async function countTokens(options, dialog) {
-  // Only test dialogs (first user onward), never the system prompt, schemas or full body.
-  const path = join(options.env.TEMP, 'dialog.json');
-  await writeFile(path, dialog, { mode: 0o600 });
-  const child = spawnSync(omp, ['toks', path, '--json'], { ...options, encoding: 'utf8', timeout: 30000 });
-  await rm(path);
-  if (child.error) throw child.error;
-  if (child.status !== 0) throw new Error('Offline tokenizer failed');
+async function countTokens(options, input) {
+  // One exact input per invocation: concatenating JSON bodies changes token boundaries.
+  const path = join(options.env.TEMP, 'measurement.json');
+  await writeFile(path, input, { mode: 0o600, flag: 'wx' });
+  let child;
+  try {
+    child = spawnSync(omp, ['toks', path, '--json'], { ...options, encoding: 'utf8', timeout: 30000 });
+  } finally { await rm(path); }
+  if (child.error || child.status !== 0) throw new Error('Offline tokenizer failed');
   let result;
   try { result = JSON.parse(child.stdout); } catch { throw new Error('Invalid offline tokenizer JSON'); }
-  if (result?.source?.kind !== 'file' || result.bytes !== dialog.length || !Array.isArray(result.encodings)) {
+  if (result?.source?.kind !== 'file' || result.bytes !== Buffer.byteLength(input) || !Array.isArray(result.encodings)) {
     throw new Error('Tokenizer did not confirm the measured file');
   }
   const encodings = Object.fromEntries(result.encodings.map(({ name, tokens }) => {
     if (typeof name !== 'string' || !Number.isSafeInteger(tokens) || tokens < 0) throw new Error('Invalid token count');
     return [name, tokens];
   }));
-  if (!encodings.o200k_base || Object.keys(encodings).length < 2) throw new Error('Missing offline tokenizers');
+  if (!encodings.o200k_base || result.encodings.length < 2 || Object.keys(encodings).length !== result.encodings.length) {
+    throw new Error('Missing or ambiguous offline tokenizers');
+  }
   return encodings;
 }
 
-function scriptedProvider(observed, cwd, tokenize) {
+function scriptedProvider(observed, cwd, tokenize, captureRequest) {
   const { requests, measurements } = observed;
+  const full = captureRequest || tokenize === 'request';
   let batches, next, callId = 0, compact = false, previous, previousPreamble, failure;
   const pending = tokenize ? new Map() : undefined;
   const server = createServer(async (req, res) => {
     if (req.method !== 'POST' || req.url !== '/v1/chat/completions') {
+      if (full && req.method === 'POST') failure = new Error('Unexpected provider endpoint');
       res.writeHead(404).end();
       return;
     }
@@ -101,12 +131,14 @@ function scriptedProvider(observed, cwd, tokenize) {
       const raw = await text(req);
       const body = JSON.parse(raw);
       if (body?.model !== modelId || !Array.isArray(body.messages) || (!compact && !batches)) {
+        if (full) throw new Error('Unexpected request');
         res.writeHead(400).end();
         return;
       }
       const auxiliary = compact || !body.tools?.length;
       const start = body.messages.findIndex(m => m.role === 'user');
-      if ((!auxiliary && (start < 0 || next > batches.length)) || (auxiliary && tokenize)) {
+      if ((!auxiliary && (start < 0 || next > batches.length)) || (auxiliary && (full || tokenize))) {
+        if (full) throw new Error('Unexpected turn');
         res.writeHead(400).end();
         return;
       }
@@ -116,6 +148,25 @@ function scriptedProvider(observed, cwd, tokenize) {
       const hints = (raw.match(/Nav Lens: (?!exact duplicate)/gi) ?? []).length;
       if (auxiliary) {
         measurements.push({ auxiliary, payloadBytes, hints });
+      } else if (full) {
+        if (!Array.isArray(body.tools) || !body.messages.slice(0, start).some(m => ['system', 'developer'].includes(m.role)) ||
+            (req.headers['content-length'] && Number(req.headers['content-length']) !== payloadBytes)) {
+          throw new Error('Incomplete provider request');
+        }
+        const calls = [];
+        for (const message of body.messages) if (message.role === 'assistant') {
+          for (const call of message.tool_calls ?? []) {
+            calls.push({ id: call.id, name: call.function.name, args: JSON.parse(call.function.arguments) });
+          }
+        }
+        // Only the independently audited tool content may differ anywhere in the body.
+        const toolMessages = new Set(requests.at(-1));
+        const envelopeHash = hash('sha256', JSON.stringify(body, function (key, value) {
+          return key === 'content' && toolMessages.has(this) ? null : value;
+        }));
+        const payloadHash = tokenize && hash('sha256', raw);
+        measurements.push({ payloadBytes, payloadHash, hints, envelopeHash, calls });
+        pending?.set(payloadHash, raw);
       } else {
         const messages = body.messages.slice(start);
         if (tokenize && messages.some(m => m.role === 'system' || m.role === 'developer')) {
@@ -140,11 +191,15 @@ function scriptedProvider(observed, cwd, tokenize) {
         }
         measurements.push(measurement);
         pending?.set(dialogHash, dialog);
-        // Request received: the previous batch is complete and the next has not been dispatched.
-        if (batches[next]?.rpc === 'mutate') {
-          await fixtures(cwd, batches[next++].files);
-          observed.rpcResults.push({ rpc: 'mutate', success: true, data: undefined });
+      }
+      // Request received: the previous batch is complete and the next has not been dispatched.
+      if (!auxiliary && batches[next]?.rpc === 'mutate') {
+        const files = batches[next++].files;
+        await fixtures(cwd, files);
+        for (const [path, content] of Object.entries(files)) {
+          if (await readFile(join(cwd, path), 'utf8') !== content) throw new Error('Fixture mutation did not persist');
         }
+        observed.rpcResults.push({ rpc: 'mutate', success: true, data: undefined });
       }
       const batch = auxiliary ? 'Fixture summary complete.' : batches[next++];
       const calls = Array.isArray(batch);
@@ -183,9 +238,12 @@ function scriptedProvider(observed, cwd, tokenize) {
     },
     async finish(options, cache) {
       if (!tokenize) return;
+      if (failure) throw failure;
       for (const m of measurements) {
-        if (!cache.has(m.dialogHash)) cache.set(m.dialogHash, await countTokens(options, pending.get(m.dialogHash)));
-        m.encodings = cache.get(m.dialogHash);
+        const key = full ? m.payloadHash : m.dialogHash;
+        if (!cache.has(key)) cache.set(key, await countTokens(options, pending.get(key)));
+        pending.delete(key);
+        m.encodings = cache.get(key);
         m.tokens = m.encodings.o200k_base;
       }
     },
@@ -291,9 +349,9 @@ async function rpc(options, { withExtension, commands, persistent, baseUrl, scri
 }
 
 async function execute(root, cwd, { withExtension = true, commands = false, config = {}, persistent = false,
-  readReport = false, steps, tokenize = false, disabled = false }, cache = new Map()) {
+  readReport = false, steps, tokenize = false, captureRequest = false, disabled = false }, cache = new Map()) {
   const observed = { requests: [], results: [], notices: [], measurements: [], rpcResults: [] };
-  const script = scriptedProvider(observed, cwd, tokenize);
+  const script = scriptedProvider(observed, cwd, tokenize, captureRequest);
   const { server } = script;
   try {
     server.listen(0, '127.0.0.1');
@@ -311,7 +369,9 @@ async function execute(root, cwd, { withExtension = true, commands = false, conf
       session.resume = session.id;
       observed.rpcResults.push({ rpc: 'restart', success: true, data: { sessionId: session.id } });
     }
+    const rpcStart = performance.now();
     observed.messages = await processSteps(restart === -1 ? steps : steps.slice(restart + 1));
+    observed.rpcMs = Math.round(performance.now() - rpcStart);
     const dir = join(options.env.HOME, '.omp-nav-lens');
     observed.reports = [];
     if (lstatSync(dir, { throwIfNoEntry: false })) {
@@ -325,9 +385,12 @@ async function execute(root, cwd, { withExtension = true, commands = false, conf
         const file = observed.reports.findLast(name => name.startsWith(`${period}-`) && name.endsWith('.json'));
         if (file) observed[period] = JSON.parse(await readFile(join(dir, file), 'utf8'));
       }
-      const { openStore } = await import('../src/store.js');
-      const store = openStore(dir);
-      try { observed.report = await store.view('all'); } finally { await store.close(); }
+      // The paired black-box experiment uses only the files published by OMP itself.
+      if (readReport !== 'published') {
+        const { openStore } = await import('../src/store.js');
+        const store = openStore(dir);
+        try { observed.report = await store.view('all'); } finally { await store.close(); }
+      }
     }
     await script.finish(options, cache);
     return observed;
@@ -399,6 +462,25 @@ export async function sharedSessions(scenarios) {
     finally { await store.close(); }
   } finally {
     server.close(); server.closeAllConnections();
+    await rm(root, { recursive: true, force: true, maxRetries: 5 });
+  }
+}
+
+// Audit before teardown; no request body, profile path or system text in the return value.
+export async function pairedScenarios({ files, steps }, audit) {
+  const root = await mkdtemp(join(tmpdir(), 'nav-pair-'));
+  try {
+    const cwd = join(root, 'work'), cache = new Map();
+    await mkdir(cwd);
+    async function run(mode, command) {
+      await fixtures(cwd, files); // restore the pre-mutation corpus at the same cwd
+      return execute(join(root, mode), cwd, { tokenize: 'request', readReport: 'published',
+        steps: [command, ...steps, '/nav-lens'] }, cache);
+    }
+    const observe = await run('observe', '/nav-lens');
+    const assist = await run('assist', '/nav-lens assist');
+    return await audit(observe, assist);
+  } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 5 });
   }
 }
