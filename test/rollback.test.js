@@ -140,7 +140,7 @@ async function checkCommands(options, { version, compatible }, calls) {
 for (const [version, path] of [['0.4.0', NAV_LENS_PREVIOUS], ['0.2.2-local.1', NAV_LENS_LOCAL]]) {
   test(`real OMP: ${version} upgrade and rollback preserve direct reads and withdraw consent`, { skip }, async t => {
     const old = await packagePath(path, version);
-    const next = await packagePath(NAV_LENS_PACKAGE || fileURLToPath(new URL('../', import.meta.url)), '0.5.0');
+    const next = await packagePath(NAV_LENS_PACKAGE || fileURLToPath(new URL('../', import.meta.url)), '0.5.1');
     const root = await mkdtemp(join(tmpdir(), 'nav-rpc-rollback-'));
     t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
     const profile = await isolated(root);
@@ -161,10 +161,10 @@ for (const [version, path] of [['0.4.0', NAV_LENS_PREVIOUS], ['0.2.2-local.1', N
     }
   });
 
-  test(`linked ${version} → 0.5.0 → ${version} → 0.5.0 preserves weekly counters exactly once`, { skip }, async t => {
+  test(`linked ${version} → 0.5.1 → ${version} → 0.5.1 preserves weekly counters exactly once`, { skip }, async t => {
     assert.ok(isAbsolute(NAV_LENS_PREVIOUS), 'NAV_LENS_PREVIOUS must be absolute');
     const old = await packagePath(path, version);
-    const next = await packagePath(NAV_LENS_PACKAGE || fileURLToPath(new URL('../', import.meta.url)), '0.5.0');
+    const next = await packagePath(NAV_LENS_PACKAGE || fileURLToPath(new URL('../', import.meta.url)), '0.5.1');
     const root = await mkdtemp(join(tmpdir(), 'nav-rollback-'));
     t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
     const { home, options, cli } = await isolated(root);
@@ -187,14 +187,14 @@ for (const [version, path] of [['0.4.0', NAV_LENS_PREVIOUS], ['0.2.2-local.1', N
     const raw = cli('--version');
     assert.match(raw, /^omp\/\d+\.\d+\.\d+$/);
     const omp = raw.slice(4);
-    const mode = omp === '19.8.8' ? 'adaptive' : 'observe';
+    const mode = ['19.8.8', '19.8.9'].includes(omp) ? 'adaptive' : 'observe';
     const expected = { sessions: 0, legacy: {}, upgrade: {}, mode };
     for (const [target, batch, calls] of [[old, 'initial', 2], [next, 'upgrade', 4], [old, 'rollback', 6], [next, 'upgrade', 6]]) {
       cli('plugin', 'link', target);
       await owned(target);
       const current = target === next;
       const compatible = ['19.6.0', '19.6.1', '19.8.6'].includes(omp) ||
-        ((current || version === '0.4.0') && ['19.7.1', '19.8.8'].includes(omp));
+        (current && omp === '19.8.9') || ((current || version === '0.4.0') && ['19.7.1', '19.8.8'].includes(omp));
       const { host, before, after, totals } = sample(options, raw, batch, current ? mode : 'observe');
       assert.deepEqual(host, { version: omp, compatible });
       checkPeriod(before, expected, current);

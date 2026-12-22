@@ -4,7 +4,7 @@ import { STRATEGIES, OUTCOMES } from './vocabulary.js';
 const ru = {
   language: 'ru', identical: 'Тот же текст', unclassified: 'без разбора',
   effective: 'Действует', requested: 'запрошен', task: 'Текущая задача · основной агент',
-  controls: `/nav-lens adaptive — на одну задачу основного агента (OMP 19.8.8, openai-completions)
+  controls: `/nav-lens adaptive — на одну задачу основного агента (OMP 19.8.8/19.8.9, openai-completions)
 По умолчанию observe, без автоматического повышения. Выход: /nav-lens observe или /nav-lens off.`,
   limits: `Подсказки: до 240 Б, 1 на запрос, 4 на задачу. Одна на цель и причину до новых данных.
 Порог: разные выгодные пары grep, полные замеры затрат для делегирования, иначе сигналы одной цели.
@@ -15,7 +15,7 @@ const ru = {
   states: { measure: 'измерение', active: 'активна', paused: 'пауза' },
   causes: {
     waiting: 'ожидание задачи', default: 'по умолчанию', consent: 'явное согласие до конца задачи',
-    unsupported: 'нужны OMP 19.8.8 и openai-completions', taskEnded: 'задача завершена',
+    unsupported: 'нужны OMP 19.8.8/19.8.9 и openai-completions', taskEnded: 'задача завершена',
     reset: 'сброс', compact: 'контекст сжат', changed: 'условия изменились', disabled: 'отключено',
     insufficient: 'мало данных', ready: 'порог достигнут', budget: 'лимит подсказок', cooldown: 'ждём новых замеров',
     errors: 'больше ошибок или пустых ответов', latency: 'выросла задержка', cost: 'выросли затраты',
@@ -75,7 +75,7 @@ const ru = {
 const en = {
   language: 'en', identical: 'Identical text', unclassified: 'no breakdown',
   effective: 'Effective', requested: 'requested', task: 'Current task · main agent',
-  controls: `/nav-lens adaptive — for one main-agent task (OMP 19.8.8, openai-completions)
+  controls: `/nav-lens adaptive — for one main-agent task (OMP 19.8.8/19.8.9, openai-completions)
 Default: observe, no automatic promotion. Exit: /nav-lens observe or /nav-lens off.`,
   limits: `Hints: up to 240 B, 1 per request, 4 per task. Once per target and reason until new evidence.
 Threshold: distinct net-positive grep pairs, complete routing costs, otherwise signals for one target.
@@ -86,7 +86,7 @@ volume or tokens up >10%, or p95 latency up >25% and >5 ms.`,
   states: { measure: 'measuring', active: 'active', paused: 'paused' },
   causes: {
     waiting: 'waiting for a task', default: 'default mode', consent: 'explicit consent until task end',
-    unsupported: 'requires OMP 19.8.8 and openai-completions', taskEnded: 'task ended',
+    unsupported: 'requires OMP 19.8.8/19.8.9 and openai-completions', taskEnded: 'task ended',
     reset: 'reset', compact: 'context compacted', changed: 'conditions changed', disabled: 'disabled',
     insufficient: 'too few samples', ready: 'threshold met', budget: 'hint limit', cooldown: 'waiting for new samples',
     errors: 'more errors or empty results', latency: 'higher latency', cost: 'higher cost',

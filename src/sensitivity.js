@@ -8,7 +8,26 @@ const credentialUrl = /:\/\/[^\s/:@]+:[^\s/@]+@/;
 const security = /sensitive[-_. ]?data|protect|vulnerab|exploit|xss|injection|unsafe|untrusted|hardening|encrypt|decrypt|tls|(?:^|[^a-z])(?:cve|csp)\b/i;
 const settings = /config|settings?|preferences|cfg|env|feature|flag|toggle|rollout|launchdarkly|argv|experimental|--[a-z]|debug|dry[-_. ]?run|__dev__|(?:is|use)[-_. ]?(?:prod\b|dev\b|staging|production|development)|(?:runtime|kill)[^a-z0-9]{0,12}(?:switch|option|gate|mode)|enable|disable/i;
 const protectedIntent = /авторизац|аутентиф|секрет|парол|токен|(?:^|[^а-яё])ключ|уч[её]тн|доступ|(?:^|[^а-яё])прав(?:а|о|у|ами|ил|[^а-яё]|$)|разрешен|привилег|рол(?:ь|е[йв]|и|ям)|безопас|политик|настро[йе]|конфиг|флаг|переключател|фич|окружен/i;
-export function sensitive(value) {
+
+// Only fixed stems enter this regex. Bound gaps and avoid joining unrelated
+// words around short names (e.g. open_view must not become an env lookup).
+const gap = String.raw`[ ._\-\t\[\]?*+\\]{0,12}`;
+const splitTerms = new RegExp([
+  'auth', 'credential', 'secret', 'token', 'password', 'passwd', 'apikey', 'session',
+  'config', 'setting', 'feature', 'flag', 'toggle', 'permission', 'access',
+  'авторизац', 'аутентиф', 'секрет', 'парол', 'токен', 'конфиг', 'настрой', 'флаг',
+].map(term => term.split('').join(gap)).join('|'), 'i');
+const splitShort = new RegExp(`(?:^|[^a-z0-9])(?:e${gap}n${gap}v|c${gap}f${gap}g)(?![a-z0-9])`, 'i');
+
+function protectedSpelling(value) {
   return identity.test(value) || identitySuffix.test(value) || keys.test(value) || access.test(value) || security.test(value) ||
-    settings.test(value) || protectedIntent.test(value) || credentialUrl.test(value);
+    settings.test(value) || protectedIntent.test(value) || credentialUrl.test(value) || splitTerms.test(value) || splitShort.test(value);
+}
+
+export function sensitive(value) {
+  if (protectedSpelling(value)) return true;
+  if (!/[^\x00-\x7f]/.test(value)) return false;
+  // Classification only: never normalize the query key, marker or byte count.
+  const folded = value.normalize('NFKC').replace(/\p{Default_Ignorable_Code_Point}/gu, '');
+  return folded !== value && protectedSpelling(folded);
 }

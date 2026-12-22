@@ -64,7 +64,7 @@ async function fixtures(cwd, files) {
 async function workspace(root, cwd, { commands, config, withExtension, adaptive, profile }, baseUrl) {
   // isolated verifies `omp config path` against the temporary HOME before any link.
   const { home, options, cli } = profile ?? await isolated(root);
-  if (adaptive) assert.equal(cli('--version'), 'omp/19.8.8', 'adaptive RPC requires the verified host');
+  if (adaptive) assert.match(cli('--version'), /^omp\/19\.8\.[89]$/, 'adaptive RPC requires a verified host');
   options.cwd = cwd;
   await mkdir(join(cwd, '.omp'), { recursive: true });
   await writeFile(join(cwd, '.omp', 'config.yml'), '{}');

@@ -8,7 +8,7 @@
 
 **Did OMP send the same search result twice?** Run `/nav-lens report` after navigating code. See successful calls, errors, exact `grep` duplicates and the difference between bytes you *could* fold and bytes you *did* fold. Measurements stay local.
 
-**First run (0.5.0):** [install one copy](#install-on-windows), restart OMP, then enter `/nav-lens en` and `/nav-lens health`. Expect **`observe` · Monitoring: active**. No earlier history is imported. A fresh report can be empty.
+**First run (0.5.1):** [install one copy](#install-on-windows), restart OMP, then enter `/nav-lens en` and `/nav-lens health`. Expect **`observe` · Monitoring: active**. No earlier history is imported. A fresh report can be empty.
 
 `observe` never changes the model input. Opt-in `assist` replaces only a later eligible duplicate with a short marker in outgoing context. Both searches still run. OMP keeps the full history. Neither mode sends hints. For one task with next-step advice, opt into `adaptive` below.
 
@@ -39,17 +39,17 @@ Source: Nav Lens 0.2.1 on OMP 19.6.1, in an isolated profile. An in-process scri
 
 ## Install on Windows
 
-**Choose one route.** Check `omp --version`, `omp plugin list` and the command list first. Never combine Marketplace, `plugin link` and `-e`. Nav Lens 0.5.0 targets standalone OMP **19.8.8** on Windows and retains 19.6.0, 19.6.1, 19.7.1 and 19.8.6. Unknown builds cannot enable `assist`. No third-party runtime dependencies, web server or separate account required.
+**Choose one route.** Check `omp --version`, `omp plugin list` and the command list first. Never combine Marketplace, `plugin link` and `-e`. Nav Lens 0.5.1 supports `adaptive` on standalone OMP **19.8.9 and 19.8.8** on Windows. `assist` supports 19.6.0, 19.6.1, 19.7.1, 19.8.6, 19.8.8 and 19.8.9. Unknown builds cannot enable either mode. No third-party runtime dependencies, web server or separate account required.
 
 ### Manual install or update
 
 Download the `.tgz` and `SHA256SUMS` from the **same** [GitHub release](https://github.com/narimanisakhanov-creator/omp-nav-lens/releases/latest). Substitute the downloaded filename below:
 
 ```powershell
-Get-FileHash .\omp-nav-lens-0.5.0.tgz -Algorithm SHA256
+Get-FileHash .\omp-nav-lens-0.5.1.tgz -Algorithm SHA256
 ```
 
-Compare the hash against the matching line in `SHA256SUMS` **before** extracting. In an empty permanent directory run `tar -xzf omp-nav-lens-0.5.0.tgz`, then enter `package`. For development, verify the `-source.zip` instead and open its extracted root. Check that `package.json` and `src/index.js` exist. For a one-off trial run `omp -e .` there **before** linking.
+Compare the hash against the matching line in `SHA256SUMS` **before** extracting. In an empty permanent directory run `tar -xzf omp-nav-lens-0.5.1.tgz`, then enter `package`. For development, verify the `-source.zip` instead and open its extracted root. Check that `package.json` and `src/index.js` exist. For a one-off trial run `omp -e .` there **before** linking.
 
 1. Run `omp --version` and `omp plugin list`. Check `/nav-lens` is not already registered. Verify the actual destination `~/.omp/plugins/node_modules/omp-nav-lens` in the active profile is absent, including broken links: `plugin list` alone cannot detect an orphan. **Link replaces existing targets.** Do not link two copies or use `-e` after linking.
 2. In that directory run `omp plugin link .`. This is a per-user link (a junction on Windows), not a copy. Do not edit the installed directory in place.
@@ -60,7 +60,7 @@ To update or switch routes, verify the new download first. Close OMP, remove **o
 
 ### OMP Marketplace · Nav Lens 0.3.0 or newer
 
-Use standalone **OMP 19.8.8** for this route. The [latest release](https://github.com/narimanisakhanov-creator/omp-nav-lens/releases/latest) includes `marketplace.json`. The catalog points at a version tag and the full reviewed GitHub commit SHA, not `main`. Review both before installing.
+Use standalone **OMP 19.8.9 or 19.8.8** for this route. The [latest release](https://github.com/narimanisakhanov-creator/omp-nav-lens/releases/latest) includes `marketplace.json`. The catalog points at a version tag and the full reviewed GitHub commit SHA, not `main`. Review both before installing.
 
 ```sh
 omp plugin marketplace add https://github.com/narimanisakhanov-creator/omp-nav-lens/releases/latest/download/marketplace.json
@@ -74,7 +74,7 @@ omp plugin marketplace update omp-nav-lens
 omp plugin upgrade omp-nav-lens@omp-nav-lens --scope user
 ```
 
-Restart OMP after either operation. Run `/nav-lens en`, then `/nav-lens health`: expect `observe`, `OMP 19.8.8` and `Monitoring: active`. To remove this user install: `omp plugin uninstall omp-nav-lens@omp-nav-lens --scope user`, then `omp plugin marketplace remove omp-nav-lens`. This does not erase local measurements.
+Restart OMP after either operation. Run `/nav-lens en`, then `/nav-lens health`: expect `observe`, `OMP 19.8.9` (or `OMP 19.8.8`) and `Monitoring: active`. To remove this user install: `omp plugin uninstall omp-nav-lens@omp-nav-lens --scope user`, then `omp plugin marketplace remove omp-nav-lens`. This does not erase local measurements.
 
 ## Commands
 
@@ -95,7 +95,7 @@ From 0.3.0, `NAV_LENS_LANG=en` or `NAV_LENS_LANG=ru` before launch sets the init
 
 ## One task with adaptive
 
-On standalone OMP 19.8.8 with `openai-completions`, run `/nav-lens adaptive` **before** a task. For example, look up usages of a renamed function and check the paths that failed. Then run `/nav-lens week`. The report separates proposed changes, applied changes, guard rejections, unknown outcomes and hint bytes. A new task starts in observe; switching session, branch, project, model, compacting or resetting also ends consent. Use `/nav-lens observe` immediately for unmodified input, or `/nav-lens off` to stop collection here.
+On standalone OMP 19.8.9 or 19.8.8 with `openai-completions`, run `/nav-lens adaptive` **before** a task. For example, look up usages of a renamed function and check the paths that failed. Then run `/nav-lens week`. The report separates proposed changes, applied changes, guard rejections, unknown outcomes and hint bytes. A new task starts in observe; switching session, branch, project, model, compacting or resetting also ends consent. Use `/nav-lens observe` immediately for unmodified input, or `/nav-lens off` to stop collection here.
 
 - **Search.** Two different verified duplicate occurrences must be present in the same request. The assist checks still apply. A short query marker replaces only the repeated text, never the first result or the saved history.
 - **Read, retry and LSP.** After a redundant full read, a hint can point at the visible original. Repeated failures can prompt a path, schema or status check. An uncertain change prompts verification, not another write. Recent evidence can identify a symbol occurrence, a missing server for this file, or an indexing timeout. A cold server list is not proof. Only a read-only default 20 s lookup with confirmed indexing and a sufficient host cap can trigger a suggestion to retry once at 60 s.
@@ -103,7 +103,7 @@ On standalone OMP 19.8.8 with `openai-completions`, run `/nav-lens adaptive` **b
 
 Hints are fixed English text for the next model request **after** execution, not commands or tool blocks. At most one per request, four per task and 240 UTF-8 bytes each. A repeated cause for the same target needs fresh evidence. Two matching signals are required; silence is not success. Feedback compares at most 16 matched outcomes in 120 seconds. Two unresolved repeats or a regression across at least three pairs (errors, empty replies, calls, bytes or tokens over +10%, or p95 over +25% and +5 ms) pause that strategy. Recovery needs 60 seconds and three distinct new successes. Global safety vetoes still apply. The report distinguishes tool latency from handler time. Usage and text counters are not an invoice or proof of a better answer.
 
-**Rollback.** For behavior only, use `/nav-lens observe`. To revert the package, close OMP, verify the [0.4.0 archive](https://github.com/narimanisakhanov-creator/omp-nav-lens/releases/tag/v0.4.0) against its `SHA256SUMS` and extract it to a new permanent directory. Remove just this plugin with `omp plugin uninstall omp-nav-lens` (Marketplace: use `omp-nav-lens@omp-nav-lens`), run `omp plugin link .` from the extracted package and restart. Verify one command and observe with `/nav-lens health`. Keep the data directory. Older readers group adaptive work with assist and do not show the new counters.
+**Rollback.** For behavior only, use `/nav-lens observe`. **Nav Lens 0.5.0 is incompatible with OMP 19.8.9.** To revert the package, close OMP, switch to a compatible host such as 19.8.8, verify the [0.5.0 archive](https://github.com/narimanisakhanov-creator/omp-nav-lens/releases/tag/v0.5.0) against its `SHA256SUMS` and extract it to a new permanent directory. Remove just this plugin with `omp plugin uninstall omp-nav-lens` (Marketplace: use `omp-nav-lens@omp-nav-lens`), run `omp plugin link .` from the extracted package and restart. Verify one command and observe with `/nav-lens health`. Keep the data directory.
 
 ## What runs automatically
 
@@ -120,9 +120,10 @@ SQLite is provided by the runtime, with transactional updates across processes a
 Before folding, Nav Lens checks **both** completed searches. A matching byte count is never enough:
 
 - The pattern, path (including globs, exclusions and ranges), case, ignore settings, pagination, effective scope, matched files and full text must agree. Unknown options, missing data and partial results stay verbatim. An edit, rename tool or other non-read-only batch breaks the chain.
-- To catch changes even outside the displayed lines, all collecting modes fingerprint matched source files at tool completion. Only regular files under the working directory are eligible, at most 16 files and 256 KiB combined per search. If Nav Lens cannot verify the revision, it keeps the result. This is a local snapshot, not an atomic lock on the working tree.
-- Searches recognized as security, authentication, permissions, policy, configuration or runtime flags stay verbatim. This is a heuristic, not a security boundary. Use `observe` when every byte must be preserved.
-- A marker includes the original pattern, target and explicit search options as escaped JSON. An oversized marker is not used. If the controller fails, OMP gets its original messages, not a placeholder. No query or file fingerprint goes into the reports.
+- At search completion, Nav Lens compares the reported lines with their numbered lines on disk and fingerprints the matched files, including content outside the displayed lines. Only regular files under the working directory qualify, at most 16 files and 256 KiB combined per search.
+- Before folding, both `assist` and `adaptive` recheck that the files still match. If a check fails or cannot be completed, the repeated result stays in full. These checks are not atomic: concurrent writes can still race them, and unsaved editor buffers are invisible.
+- Broader heuristics keep recognized security, authentication, permissions, policy, configuration and runtime flag searches verbatim. They can miss sensitive searches. Stay in `observe` (the default) when every byte matters.
+- The structured `[Nav Lens: exact duplicate ...]` marker includes the original pattern, target and explicit search options as escaped JSON. The full original stays in the same request. An oversized marker is not used. If the controller fails, OMP gets its original messages, not a placeholder. No query or file fingerprint goes into the reports.
 
 No Read rewriting: OMP already owns cache-aware `compaction.supersedeReads`, stale-result pruning and Spotlight. No changes to code edits, MCP, LSP, approvals, model routing or cache warming. A projection only considers the same search options and byte-identical single text block, 768–16,384 UTF-8 bytes, positive complete code matches. It rejects ambiguous batches, truncation, changed tags, errors and non-code. A non-read-only batch or non-dialog boundary breaks the chain. Only new, observed main calls are eligible on the **openai-completions** API with a verified host version. This is not a guarantee about every endpoint's later transport transformations. The original tool response remains available to OMP. Switching mode may invalidate a cached prefix.
 

@@ -10,10 +10,12 @@ import { DatabaseSync } from 'node:sqlite';
 
 const signature = { version: '19.6.0', compatible: true };
 const ctx = { sessionManager: { getSessionId: () => 'private-session' }, model: { api: 'openai-completions', id: 'secret-tenant-astra' }, agent: { kind: 'main', id: 'main' } };
-const event = { toolName: 'grep', toolCallId: 'private-id', input: { pattern: 'skuPrice', path: 'catalog.ts' }, content: [{ type: 'text', text: 'const x = skuPrice();\n'.repeat(60) }], isError: false, details: { files: ['catalog.ts'], matchCount: 60, truncated: false } };
+const source = 'const x = skuPrice();\n'.repeat(60);
+const hits = source.trimEnd().split('\n').map((line, i) => '*' + (i + 1) + '|' + line).join('\n');
+const event = { toolName: 'grep', toolCallId: 'private-id', input: { pattern: 'skuPrice', path: 'catalog.ts' }, content: [{ type: 'text', text: hits }], isError: false, details: { files: ['catalog.ts'], matchCount: 60, fileMatches: [{ path: 'catalog.ts', count: 60 }], truncated: false } };
 test.before(async () => {
   ctx.cwd = await mkdtemp(join(tmpdir(), 'nav-fixture-'));
-  await writeFile(join(ctx.cwd, 'catalog.ts'), event.content[0].text);
+  await writeFile(join(ctx.cwd, 'catalog.ts'), source);
 });
 test.after(() => rm(ctx.cwd, { recursive: true, force: true, maxRetries: 3 }));
 function pair(id, timestamp) {
@@ -41,6 +43,7 @@ async function temporaryController(t, current = ctx, host = signature) {
 }
 function feed(app, id, n, current = ctx) {
   app.message(pair(id, n)[0], current);
+  app.call({ ...event, toolCallId: id }, current);
   app.result({ ...event, toolCallId: id }, current);
 }
 for (const parallel of [true, false]) {
@@ -130,11 +133,37 @@ test('only new eligible main calls fold, repeated projection charges once; off a
   assert.equal(state.totals.calls ?? 0, 0);
   await app.close();
 });
+for (const mode of ['assist', 'adaptive']) {
+  for (const race of ['stale hits', 'edited before projection', 'changed during call', 'parallel writer']) {
+    test(mode + ': no fold of ' + race + ' in an untracked file', async t => {
+      const current = { ...ctx, cwd: await directory(t) };
+      const file = join(current.cwd, 'catalog.ts');
+      await writeFile(file, source + 'const tail = 0;');
+      const app = await temporaryController(t, current, { compatible: true, version: '19.8.8' });
+      await app.command(mode, current);
+      const history = [];
+      for (let i = 1; i <= 3; i++) {
+        const [msg, row] = pair('race' + i, i);
+        history.push(msg, row);
+        app.message(msg, current);
+        if (race === 'parallel writer' && i === 1) app.call({ toolName: 'write', toolCallId: 'w' }, current);
+        app.call(row, current);
+        if (i === 1 && race === 'stale hits') await writeFile(file, source.replaceAll('skuPrice', 'newPrice'));
+        if (race === 'changed during call') await writeFile(file, source + `const tail = ${i};`);
+        app.result(row, current);
+      }
+      if (race === 'edited before projection') await writeFile(file, source + 'const tail = 2;');
+      assert.equal(app.context(history, current), undefined);
+      assert.equal((await app.command('week', current)).report.totals.folds ?? 0, 0);
+    });
+  }
+}
+
 test('equal visible matches and equal size do not hide edits outside the matches, even with restored mtime', async t => {
   const current = { ...ctx, cwd: await directory(t) };
   const file = join(current.cwd, 'catalog.ts');
   const update = async name => {
-    await writeFile(file, event.content[0].text + `const ${name} = 7;`);
+    await writeFile(file, source + `const ${name} = 7;`);
     await utimes(file, 1700000000, 1700000000);
   };
   const app = await temporaryController(t, current);
@@ -193,9 +222,9 @@ test('a reused timestamp and call ID cannot borrow the previous revision or coun
   const file = join(current.cwd, 'catalog.ts');
   const app = await temporaryController(t, current);
   await app.command('assist', current);
-  await writeFile(file, event.content[0].text + 'const oldName = 1;');
+  await writeFile(file, source + 'const oldName = 1;');
   feed(app, 'a', 1, current); feed(app, 'b', 2, current);
-  await writeFile(file, event.content[0].text + 'const newName = 1;');
+  await writeFile(file, source + 'const newName = 1;');
   feed(app, 'b', 2, current);
   assert.equal(app.context([...pair('a', 1), ...pair('b', 2)], current), undefined);
   const { report } = await app.command('report', current);
@@ -513,4 +542,64 @@ test('disabled collection creates no files; only passive telemetry in subagents'
   assert.equal(report.byRole.sub.repeatSubExact, 1);
   assert.equal(report.byRole.sub.repeatCandidate ?? 0, 0);
   await app.close();
+});
+
+import { grepRevision } from '../src/revision.js';
+import { mkdir } from 'node:fs/promises';
+
+test('fileRevision: grep binds hits and context to numbered lines across gaps and file headers', async t => {
+  const cwd = await directory(t);
+  await mkdir(join(cwd, 'sub'));
+  await writeFile(join(cwd, 'cart.ts'), 'start\r\nα|one\r\nunused\r\nend\r\n');
+  await writeFile(join(cwd, 'sub', 'stock.ts'), 'start\nβ|two\n');
+  const details = { cwd, files: ['cart.ts', 'sub/stock.ts'], matchCount: 3, truncated: false,
+    fileMatches: [{ path: 'sub/stock.ts', count: 1 }, { path: 'cart.ts', count: 2 }] };
+  const text = '# cart.ts\n1|start\n*2|α|one\n...\n*4|end\n\n# sub/\n## stock.ts\n*2|β|two';
+  const digest = fileRevision(cwd, details);
+  assert.ok(digest);
+  assert.equal(grepRevision(cwd, details, text), digest);
+  for (const bad of [text.replace('1|start', '1|stale'), text.replace('*4', '*3'),
+    text.replace('α|one', 'β|two'), text.replace('sub/', 'other/'), text.replace('## stock.ts', '## cart.ts'),
+    text.replace('...', 'unknown'), text.replace('*2|α', '2|α'), text.replace('...', '2|α|one'),
+    text.replace('...', '...\n...'), text.replace('*4|end', '*5|'), text.split('\n\n')[0]]) {
+    assert.equal(grepRevision(cwd, details, bad), undefined, bad);
+  }
+  assert.equal(grepRevision(cwd, { ...details, matchCount: 4 }, text), undefined);
+  assert.equal(grepRevision(cwd, { ...details, truncated: true }, text), undefined);
+});
+
+test('fileRevision: headerless grep verifies long UTF-8 lines and rejects stale or partial plain text', async t => {
+  const cwd = await directory(t);
+  const details = { files: ['cart.ts'], matchCount: 1, truncated: false };
+  const marked = { ...details, fileMatches: [{ path: 'cart.ts', count: 1 }] };
+  const line = 'x'.repeat(32767) + 'цена';
+  const source = `${line}\nnext\n`;
+  await writeFile(join(cwd, 'cart.ts'), source);
+  const digest = fileRevision(cwd, details);
+  assert.ok(digest);
+  assert.equal(grepRevision(cwd, marked, `*1|${line}\n2|next`), digest);
+  assert.equal(grepRevision(cwd, marked, `*1|${line}\n2|past`), undefined);
+  assert.equal(grepRevision(cwd, marked, source), undefined);
+  assert.equal(grepRevision(cwd, details, source), digest);
+  assert.equal(grepRevision(cwd, details, source.slice(0, -1)), undefined);
+  assert.equal(grepRevision(cwd, details, line), undefined);
+  assert.equal(grepRevision(cwd, details, `*1|${line}`), undefined);
+});
+
+test('fileRevision: grep does not reuse matching text from another file or a longer previous buffer', async t => {
+  const cwd = await directory(t);
+  await mkdir(join(cwd, 'src'));
+  const files = ['a.ts', 'b.ts', 'src/c.ts', 'src/d.ts'];
+  const details = { files, fileMatches: files.map(path => ({ path, count: 1 })), matchCount: 4, truncated: false };
+  await writeFile(join(cwd, 'a.ts'), 'long\nhidden');
+  await writeFile(join(cwd, 'b.ts'), 'tiny');
+  await writeFile(join(cwd, 'src/c.ts'), 'first');
+  await writeFile(join(cwd, 'src/d.ts'), 'second');
+  const text = '# a.ts\n*1|long\n\n# b.ts\n*1|tiny\n\n# src/\n## c.ts\n*1|first\n## d.ts\n*1|second';
+  const digest = fileRevision(cwd, details);
+  assert.ok(digest);
+  assert.equal(grepRevision(cwd, details, text), digest);
+  assert.equal(grepRevision(cwd, details, text.replace('tiny', 'tiny\n2|hidden')), undefined);
+  assert.equal(grepRevision(cwd, details, text.replace('first', 'second')), undefined);
+  assert.equal(grepRevision(cwd, details, text.replace('## d.ts', '## c.ts')), undefined);
 });

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.1
+
+- `adaptive` now supports standalone OMP 19.8.9 and 19.8.8. `assist` adds 19.8.9 to 19.6.0, 19.6.1, 19.7.1, 19.8.6 and 19.8.8.
+- Nav Lens checks grep lines against disk. Both modes recheck file freshness before folding. Concurrent writes can still race these checks; unsaved buffers are invisible. Stronger authentication and configuration heuristics can still miss cases. `observe` remains the default; look for `[Nav Lens: exact duplicate ...]` to audit folds.
+- `adaptive` поддерживает отдельный OMP 19.8.9 и 19.8.8. Для `assist` к версиям 19.6.0, 19.6.1, 19.7.1, 19.8.6 и 19.8.8 добавлена 19.8.9.
+- Nav Lens сверяет строки grep с диском. Перед свёрткой оба режима повторно проверяют актуальность файлов. При параллельной записи возможны гонки, несохранённые правки не видны. Усиленные эвристики могут пропустить запросы об авторизации и настройках. По умолчанию остаётся `observe`; свёртки видны по пометке `[Nav Lens: exact duplicate ...]`.
+
 ## 0.5.0
 
 - Added one-task `/nav-lens adaptive` on OMP 19.8.8: stricter grep admission and optional next-step hints for reads, recovery, LSP and delegation. New counters distinguish incomplete evidence, unknown outcomes and the cost of hints. `observe` is still the default.

@@ -29,6 +29,7 @@ async function fixture(t, version = '19.8.8') {
     const { input, ...result } = row;
     history.push(call, result);
     app.message(call, ctx);
+    app.call(row, ctx);
     app.result(row, ctx);
   };
   return { app, ctx, history, feed, project: () => app.context(history, ctx)?.messages ?? history,
@@ -293,6 +294,11 @@ test('route needs three measured prior batches including coordinator review; ove
   }
 });
 
+test('verified OMP 19.8.9 permits explicit adaptive but not automatic promotion', async t => {
+  const { command } = await fixture(t, '19.8.9');
+  assert.equal((await command('status')).mode, 'observe');
+  assert.equal((await command('adaptive')).mode, 'adaptive');
+});
 test('adaptive does not infer a new host contract from assist compatibility', async t => {
   const { command } = await fixture(t, '19.7.1');
   assert.equal((await command('assist')).mode, 'assist');

@@ -153,7 +153,7 @@ test('requires an unambiguous call for each result', () => {
 });
 
 test('the marker preserves the literal search and options, not the free-text intent', () => {
-  const pattern = 'цена"\\s+\n\t\x00\x1b\x7f\x85\u061c\u2028\u2029itemPrice';
+  const pattern = 'цена"\\s+\n\t\x00\x1b\x7f\x85\u061c\u2028\u2029itemPrice|ｓｔｏｃｋ\u200bCount|open_view';
   for (const [options, expected] of [
     [{}, { path: '.' }],
     [{ path: null, skip: null, gitignore: null, case: null }, { path: '.' }],
@@ -220,6 +220,11 @@ for (const [signal, patch] of [
   ['intent', { i: 'Rechecking permissions' }], ['intent in Russian', { i: 'Проверка прав доступа' }],
   ['intent without a keyword in the query', { i: 'Reviewing runtime switches' }],
   ['camel case', { pattern: 'verifyAuthToken' }], ['acronyms', { pattern: 'validateJWT' }],
+  ['invisible joiner', { pattern: 'checkAu\u200dth' }], ['variation selector', { pattern: 'to\ufe0fken' }],
+  ['fullwidth settings', { path: 'src/Ｓｅｔｔｉｎｇｓ.ts' }], ['mixed width', { pattern: 'readＣonＦig' }],
+  ['split auth', { pattern: 'verifyA_u-t.h' }], ['split config', { pattern: 'loadCon[_-]?fig' }],
+  ['split secret', { pattern: 'getSe.cret' }], ['split intent', { i: 'Checking p a s s w o r d' }],
+  ['split Russian intent', { i: 'Проверка кон-фигов' }], ['split environment', { path: '.e_n_v.local' }],
   ['underscores', { pattern: 'CATALOG_API_KEY' }], ['hyphens', { pattern: 'item-feature-gate' }],
   ['dot paths', { pattern: 'process.env.PRICE' }], ['flags', { pattern: 'runtimeFlags' }],
   ['permissions', { pattern: 'getUserRights' }], ['policies', { pattern: 'PricePolicies' }],
@@ -264,6 +269,8 @@ test('protected data in the response or effective scope excludes otherwise neutr
     [{ cwd: 'C:\\work', searchPath: 'c:/work/auth' }], [{ cwd: '/repo', searchPath: '/repo-secret' }],
     [{ effectiveScope: { paths: ['src/policy'] } }], [{ filters: ['settings/**'] }],
     [{ filters: { 'src/config/*.ts': true } }],
+    [{ files: ['src/co\u2060nfig.ts'] }], [{}, '\nconst Ａｕ\u200bｔｈ = lookup();'],
+    [{}, '\nreadSet_tings();'], [{}, '\nconst value = process.e.n.v;'],
     [{ options: { featureFlags: true } }],
     [{ featureFlags: true }], [{ scope: { permissions: true } }],
     [{ cwd: '/repo', scope: { cwd: '/repo/auth' } }], [{ meta: { source: { cwd: '/repo/settings' } } }],

@@ -75,6 +75,7 @@ async function measure() {
       app.message(assistant, ctx);
       messageUs.push((performance.now() - start) * 1000);
       start = performance.now();
+      app.call(event, ctx);
       app.result(event, ctx);
       resultUs.push((performance.now() - start) * 1000);
       start = performance.now();

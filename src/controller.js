@@ -4,7 +4,7 @@ import { allowsIndexRetry, createAdaptive } from './adaptive.js';
 import { lspOperation, outcome } from './outcomes.js';
 import { measurement, windowMs } from './feedback.js';
 import { project, queryKey, repeatRejection } from './projection.js';
-import { fileRevision } from './revision.js';
+import { fileRevision, grepRevision } from './revision.js';
 import { openStore } from './store.js';
 import { FAMILIES } from './metrics.js';
 import { assess } from './policy.js';
@@ -46,6 +46,8 @@ export function controller({ dir, host, retention, disabled, activeTools, toolIn
   let session, stamp, checked, error, lastCheck, week, pending = [], batch, writing, timer;
   let ready, probe, logging, stopped = false, generation = 0;
   const clocks = new Map();
+  const writers = new Set();
+  let unsafeBatch = false, writeGeneration = 0;
   let requestedMode = mode, reason = disabled ? 'disabled' : 'default', adaptive, lastStrategies, owner;
   let usage, single, taskStarted = false, continuing = false, epoch = 0;
   const hintBudget = { used: 0 };
@@ -113,8 +115,17 @@ export function controller({ dir, host, retention, disabled, activeTools, toolIn
     try {
       if (!allowed(ctx) || event.parentToolCallId || !event.toolCallId) return;
       checkSubject(ctx);
+      if (ctx.agent.kind === 'main' && !['read', 'glob', 'grep'].includes(event.toolName)) {
+        // Do not let a search straddle a possible writer, even if it finishes first.
+        writeGeneration++;
+        clearSearches();
+        if (writers.size >= 64) unsafeBatch = true;
+        else writers.add(event.toolCallId);
+      }
       if (clocks.size >= 64) clocks.delete(clocks.keys().next().value);
-      clocks.set(event.toolCallId, performance.now());
+      const start = performance.now();
+      // The result hook also closes in-flight writer tracking after `/nav-lens off`.
+      clocks.set(event.toolCallId, { start, generation: writers.size ? undefined : writeGeneration });
     } catch { handlerError(ctx); }
   }
   function fault(code) {
@@ -130,6 +141,7 @@ export function controller({ dir, host, retention, disabled, activeTools, toolIn
   }
   function reset(changeMode) {
     generation++;
+    writers.clear(); unsafeBatch = false;
     leaveAdaptive('reset');
     if (changeMode && mode !== 'off') mode = 'observe';
     clocks.clear(); continuing = false; usage = single = lastStrategies = undefined;
@@ -235,6 +247,11 @@ export function controller({ dir, host, retention, disabled, activeTools, toolIn
   }
   function result(event, ctx) {
     try {
+      const timing = event?.toolCallId && !event.parentToolCallId ? clocks.get(event.toolCallId) : undefined;
+      if (event?.toolCallId && !event.parentToolCallId) {
+        if (writers.delete(event.toolCallId)) clearSearches();
+        clocks.delete(event.toolCallId);
+      }
       if (!allowed(ctx)) return;
       const started = performance.now();
       checkSubject(ctx);
@@ -256,8 +273,7 @@ export function controller({ dir, host, retention, disabled, activeTools, toolIn
       remember(observed, id, true);
       let pendingRepeat = false, sample, target;
       if (!event.parentToolCallId) {
-        const start = clocks.get(event.toolCallId);
-        clocks.delete(event.toolCallId);
+        const start = timing?.start;
         const elapsedMs = start === undefined ? undefined : Math.round(started - start);
         if (elapsedMs != null) { metrics.v5_timed = 1; metrics.v5_elapsedMs = elapsedMs; }
         const status = outcome(event, metrics);
@@ -280,8 +296,10 @@ export function controller({ dir, host, retention, disabled, activeTools, toolIn
         if (rejection) {
           if (metrics.repeatResults) metrics[rejection] = 1;
         } else {
-          // Snapshot at tool completion: doing this at context time would see only the latest revision.
-          const revision = Number.isFinite(stamp) && fileRevision(ctx.cwd, event.details);
+          const verified = Number.isFinite(stamp) && !writers.size && !unsafeBatch &&
+            (mode === 'observe' || timing?.generation === writeGeneration) &&
+            grepRevision(ctx.cwd, event.details, event.content[0].text);
+          const revision = verified;
           if (revision) {
             const tag = resultTag(key ?? queryKey(event.input), event.content[0].text, event);
             const search = { id, revision, tag, mode, counted: false, acted: false, time: started };
@@ -345,7 +363,7 @@ export function controller({ dir, host, retention, disabled, activeTools, toolIn
         return verified.get(revision);
       }
       const view = project(messages, assist || !!adapt, eligible, pendingRepeats.size ? noteResult : undefined,
-        adapt ? current : undefined);
+        assist || adapt ? current : undefined);
       // Reserve all necessary rows before committing to any intervention.
       if (assist || adapt) {
         let room = queueRoom() - 1;
@@ -423,7 +441,7 @@ export function controller({ dir, host, retention, disabled, activeTools, toolIn
     if (decision.regression) stopAssist();
     if (token === generation && !stopped && !disabled) {
       if (action === 'adaptive') {
-        if (!supported(ctx) || checked?.version !== '19.8.8' || !checked.compatible || !ctx.cwd || error || veto()) {
+        if (!supported(ctx) || !['19.8.8', '19.8.9'].includes(checked?.version) || !checked.compatible || !ctx.cwd || error || veto()) {
           warning = error ?? 'INCOMPATIBLE';
           reason = error ? 'fault' : decision.regression ? 'safety' : 'unsupported';
         } else {
