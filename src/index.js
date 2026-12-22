@@ -11,6 +11,7 @@ export default function navLens(pi) {
     dir: join(homedir(), '.omp-nav-lens'), host: hostVersion,
     retention: Number.isInteger(retention) && retention >= 1 && retention <= 365 ? retention : 30,
     disabled: process.env.NAV_LENS_DISABLED === '1', activeTools: () => pi.getActiveTools(),
+    toolInfo: () => pi.getAllTools(),
   });
   pi.on('session_start', (_, ctx) => { app.start(ctx); });
   for (const name of ['session_switch', 'session_branch', 'session_tree']) {
@@ -18,10 +19,12 @@ export default function navLens(pi) {
   }
   pi.on('session_clear', () => app.reset(false));
   pi.on('session_compact', () => app.compact());
+  pi.on('agent_start', (_, ctx) => { app.begin(ctx); });
+  pi.on('tool_call', (event, ctx) => { app.call(event, ctx); });
   pi.on('message_end', ({ message }, ctx) => { if (message.role === 'assistant') app.message(message, ctx); });
   pi.on('tool_result', (event, ctx) => { app.result(event, ctx); });
   pi.on('context', (event, ctx) => app.context(event.messages, ctx));
-  pi.on('agent_end', () => { app.flush(); });
+  pi.on('agent_end', (event, ctx) => { app.end(event, ctx); });
   pi.on('session_shutdown', () => app.close());
   const { NAV_LENS_LANG, LC_ALL, LC_MESSAGES, LANG } = process.env;
   const locale = NAV_LENS_LANG || LC_ALL || LC_MESSAGES || LANG || Intl.DateTimeFormat().resolvedOptions().locale;

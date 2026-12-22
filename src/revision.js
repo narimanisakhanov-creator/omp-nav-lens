@@ -3,7 +3,8 @@ import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, relative } from 'node:path';
 
-// A revision is local to one actual grep completion. Never reopen files on a context replay.
+// A revision belongs to a completed operation. Adaptive read evidence must also
+// match the bytes returned by the host, not just two later snapshots of a file.
 const maxBytes = 256 * 1024;
 const maxFiles = 16;
 const statOptions = /** @type {const} */ ({ bigint: true });
@@ -14,9 +15,14 @@ function sameFile(a, b) {
     a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
 }
 
-export function fileRevision(cwd, { files, cwd: searchedFrom }) {
+export function fileRevision(cwd, { files, cwd: searchedFrom, raw }, expectedText) {
   if (!cwd || !isAbsolute(cwd) || /^[\\/]{2}/.test(cwd) || (searchedFrom != null && searchedFrom !== cwd) ||
       !files.length || files.length > maxFiles) return;
+  let expected;
+  if (expectedText !== undefined) {
+    if (files.length !== 1 || typeof expectedText !== 'string' || Buffer.byteLength(expectedText) > maxBytes) return;
+    expected = Buffer.from(expectedText);
+  }
   const hash = createHash('sha256');
   hash.update(JSON.stringify([cwd, files]));
   let remaining = maxBytes, buffer;
@@ -40,6 +46,12 @@ export function fileRevision(cwd, { files, cwd: searchedFrom }) {
       const before = lstatSync(path, statOptions);
       if (!before.isFile() || !before.ino || before.nlink !== 1n || before.size <= 0n || before.size > remaining) return;
       const size = Number(before.size);
+      if (expected && size !== expected.length) {
+        // Non-raw OMP can strip one final newline. No other normalisation.
+        const tail = size - expected.length;
+        if (raw || (tail !== 1 && tail !== 2)) return;
+        expected = Buffer.concat([expected, Buffer.from(tail === 1 ? '\n' : '\r\n')]);
+      }
       remaining -= size;
       const fd = openSync(path, readFlags);
       try {
@@ -50,7 +62,9 @@ export function fileRevision(cwd, { files, cwd: searchedFrom }) {
         for (let left = size; left > 0;) {
           const bytes = readSync(fd, buffer, 0, Math.min(buffer.length, left), null);
           if (!bytes) return;
-          hash.update(buffer.subarray(0, bytes));
+          const chunk = buffer.subarray(0, bytes);
+          if (expected && !chunk.equals(expected.subarray(size - left, size - left + bytes))) return;
+          hash.update(chunk);
           left -= bytes;
         }
         if (!sameFile(before, fstatSync(fd, statOptions))) return;

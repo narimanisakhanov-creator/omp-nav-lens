@@ -7,6 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { ensureRoot } from './health.js';
 import { FAMILIES, KEYS, DETAIL_KEYS } from './metrics.js';
+import { V5_KEYS } from './vocabulary.js';
 import { assess } from './policy.js';
 
 const databaseLimit = 32 * 1024 * 1024;
@@ -16,7 +17,7 @@ const format = 'omp-nav-lens/1';
 const fields = ['day', 'id', 'session', 'role', 'family', 'mode', 'metrics'];
 const pseudonym = /^[0-9a-f]{32}$/;
 const metricKeys = new Set(KEYS);
-const acceptedKeys = new Set([...KEYS, ...DETAIL_KEYS]);
+const acceptedKeys = new Set([...KEYS, ...DETAIL_KEYS, ...V5_KEYS]);
 const digest = text => createHash('sha256').update(text).digest('hex');
 const isoDay = date => date.toISOString().slice(0, 10);
 const shift = (day, offset) => isoDay(new Date(Date.parse(day) + offset * 86400000));
@@ -47,23 +48,26 @@ function validate(metrics, allowed) {
   }
   return metrics;
 }
-function dimensions({ role, family, mode }) {
-  check((role === 'main' || role === 'sub') && FAMILIES.includes(family) && (mode === 'observe' || mode === 'assist'));
+function dimensions({ role, mode }, allowAdaptive = false) {
+  check((role === 'main' || role === 'sub') &&
+    (mode === 'observe' || mode === 'assist' || (allowAdaptive && mode === 'adaptive')));
 }
 function validateRow(row, today) {
   const names = keys(row);
   check(names.length === fields.length && names.every(k => fields.includes(k)));
   check(validDay(row.day) && row.day <= today);
   for (const value of [row.id, row.session]) check(typeof value === 'string' && pseudonym.test(value));
-  dimensions(row);
+  dimensions(row, true);
+  check(FAMILIES.includes(row.family));
   validate(row.metrics, acceptedKeys);
 }
+function increment(target, key, value) {
+  const n = (target[key] ?? 0) + value;
+  check(Number.isSafeInteger(n) && n >= 0, 'LIMIT');
+  target[key] = n;
+}
 function add(target, delta, sign = 1) {
-  for (const key of Object.keys(delta)) {
-    const n = (target[key] ?? 0) + sign * delta[key];
-    check(Number.isSafeInteger(n) && n >= 0, 'LIMIT');
-    target[key] = n;
-  }
+  for (const key of Object.keys(delta)) increment(target, key, sign * delta[key]);
 }
 const counters = (text, allowed = metricKeys) => validate(JSON.parse(text), allowed);
 
@@ -149,6 +153,17 @@ async function connect(dir) {
   } catch (e) { db.close(); throw e; }
 }
 
+function bucket(groups, day, role, mode, family) {
+  const key = `${day}:${role}:${mode}:${family ?? ''}`;
+  let group = groups.get(key);
+  if (!group) {
+    const args = family ? [day, role, family, mode] : [day, role, mode];
+    group = { args, delta: {} };
+    groups.set(key, group);
+  }
+  return group.delta;
+}
+
 // Only the ID ledger grows per event. Metrics are folded once per affected
 // day/role/family/mode; the retained balance catches cross-window integer overflow.
 function apply(db, rows, { floor, today, updated }, exporting) {
@@ -166,16 +181,25 @@ function apply(db, rows, { floor, today, updated }, exporting) {
     const insert = db.prepare('INSERT INTO seen VALUES (?, ?) ON CONFLICT(id) DO NOTHING');
     const session = db.prepare(`INSERT INTO sessions VALUES (?, ?, ?) ON CONFLICT(day,session)
       DO UPDATE SET relevant = 1 WHERE excluded.relevant AND NOT sessions.relevant`);
-    const groups = new Map();
+    const groups = new Map(), adaptive = new Map();
     for (const row of rows) {
       validateRow(row, today);
       const { id, day, role, family, mode, metrics } = row;
       if (day < floor || !insert.run(id, day).changes) continue;
       changed.add(day);
       session.run(day, row.session, Number(role === 'main' && metrics.code > 0));
-      const key = `${day}:${role}:${family}:${mode}`;
-      if (!groups.has(key)) groups.set(key, { args: [day, role, family, mode], delta: {} });
-      add(groups.get(key).delta, metrics);
+      // Old readers see all interventions as assist. Keep the exact adaptive
+      // share, including detail counters, alongside the new measurements.
+      const legacy = bucket(groups, day, role, mode === 'adaptive' ? 'assist' : mode, family);
+      let side;
+      for (const key of Object.keys(metrics)) {
+        const measurement = V5_KEYS.has(key);
+        if (!measurement) increment(legacy, key, metrics[key]);
+        if (measurement || mode === 'adaptive') {
+          side ??= bucket(adaptive, day, role, mode);
+          increment(side, key, metrics[key]);
+        }
+      }
     }
     const load = db.prepare('SELECT metrics FROM buckets WHERE day=? AND role=? AND family=? AND mode=?');
     const save = db.prepare('INSERT OR REPLACE INTO buckets VALUES (?, ?, ?, ?, ?, ?)');
@@ -210,6 +234,7 @@ function apply(db, rows, { floor, today, updated }, exporting) {
       if (before) add(delta, counters(before.metrics));
       save.run(...args, JSON.stringify(delta), updated);
     }
+    if (adaptive.size) saveAdaptive(db, adaptive);
   }
   if (changed.size || exporting) {
     const schedule = db.prepare(`INSERT INTO reports(kind,start,revision,dirty) VALUES (?, ?, 1, 1)
@@ -225,14 +250,14 @@ function apply(db, rows, { floor, today, updated }, exporting) {
   }
 }
 
-function hasDetails(db) {
-  return !!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='bucket_details'").get();
+function hasTable(db, name) {
+  return !!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name);
 }
 
 // A full, older store must remain readable without allocating any pages.
 // Link expiry to the last session of a day, not INSERT OR REPLACE on buckets.
 function ensureDetails(db) {
-  if (hasDetails(db)) return;
+  if (hasTable(db, 'bucket_details')) return;
   db.exec(`CREATE TABLE bucket_details(
     day TEXT, role TEXT, family TEXT, mode TEXT, metrics TEXT NOT NULL,
     PRIMARY KEY(day,role,family,mode)) WITHOUT ROWID;
@@ -241,17 +266,80 @@ function ensureDetails(db) {
     BEGIN DELETE FROM bucket_details WHERE day=OLD.day; END`);
 }
 
+function adaptiveCounters(row) {
+  dimensions(row, true);
+  return counters(row.metrics, row.mode === 'adaptive' ? acceptedKeys : V5_KEYS);
+}
+
+function saveAdaptive(db, groups) {
+  if (!hasTable(db, 'bucket_adaptive')) {
+    db.exec(`CREATE TABLE bucket_adaptive(
+      day TEXT, role TEXT, mode TEXT, metrics TEXT NOT NULL,
+      PRIMARY KEY(day,role,mode)) WITHOUT ROWID;
+      CREATE TRIGGER expire_adaptive AFTER DELETE ON sessions
+      WHEN NOT EXISTS (SELECT 1 FROM sessions WHERE day=OLD.day)
+      BEGIN DELETE FROM bucket_adaptive WHERE day=OLD.day; END`);
+  }
+  // Check retained totals across all days and modes before committing the IDs.
+  const balance = {};
+  for (const row of db.prepare('SELECT role, mode, metrics FROM bucket_adaptive').all()) {
+    add(balance, adaptiveCounters(row));
+  }
+  const load = db.prepare('SELECT metrics FROM bucket_adaptive WHERE day=? AND role=? AND mode=?');
+  const save = db.prepare('INSERT OR REPLACE INTO bucket_adaptive VALUES (?, ?, ?, ?)');
+  for (const { args, delta } of groups.values()) {
+    add(balance, delta);
+    const last = load.get(...args);
+    if (last) add(delta, counters(last.metrics, acceptedKeys));
+    save.run(...args, JSON.stringify(delta));
+  }
+}
+
+function moveAdaptive(modes, key, value) {
+  increment(modes.assist, key, -value);
+  if (!modes.assist[key]) delete modes.assist[key];
+  increment(modes.adaptive, key, value);
+}
+
+function aggregateAdaptive(db, from, to, byMode, mainByMode) {
+  if (!hasTable(db, 'bucket_adaptive')) return;
+  let adaptive;
+  const query = 'SELECT role, mode, metrics FROM bucket_adaptive WHERE day BETWEEN ? AND ?';
+  for (const row of db.prepare(query).all(from, to)) {
+    if (!adaptive) {
+      adaptive = { totals: {}, byRole: { main: {}, sub: {} }, byMode: { observe: {}, assist: {}, adaptive: {} } };
+      byMode.adaptive = {};
+      mainByMode.adaptive = {};
+    }
+    const metrics = adaptiveCounters(row);
+    for (const key of Object.keys(metrics)) {
+      const value = metrics[key];
+      if (V5_KEYS.has(key)) {
+        const name = key.slice(3);
+        increment(adaptive.totals, name, value);
+        increment(adaptive.byRole[row.role], name, value);
+        increment(adaptive.byMode[row.mode], name, value);
+      } else {
+        moveAdaptive(byMode, key, value);
+        if (row.role === 'main') moveAdaptive(mainByMode, key, value);
+      }
+    }
+  }
+  return adaptive;
+}
+
 function aggregate(db, from, to) {
   const { sessions, relevant } = db.prepare(`SELECT count(DISTINCT session) AS sessions,
     count(DISTINCT CASE WHEN relevant THEN session END) AS relevant FROM sessions WHERE day BETWEEN ? AND ?`).get(from, to);
   const totals = {}, byRole = { main: {}, sub: {} }, byMode = { observe: {}, assist: {} }, byFamily = {};
   const mainByMode = { observe: {}, assist: {} };
   let updated = null;
-  const query = hasDetails(db) ? `SELECT b.*, d.metrics AS extra FROM buckets b
+  const query = hasTable(db, 'bucket_details') ? `SELECT b.*, d.metrics AS extra FROM buckets b
       LEFT JOIN bucket_details d USING(day,role,family,mode) WHERE b.day BETWEEN ? AND ?`
     : 'SELECT * FROM buckets WHERE day BETWEEN ? AND ?';
   for (const row of db.prepare(query).all(from, to)) {
     dimensions(row);
+    check(FAMILIES.includes(row.family));
     check(new Date(row.updated).toISOString() === row.updated, 'STORAGE');
     if (!updated || row.updated > updated) updated = row.updated;
     const metrics = counters(row.metrics);
@@ -263,7 +351,10 @@ function aggregate(db, from, to) {
     if (row.role === 'main') add(mainByMode[row.mode], metrics);
   }
   const bytesOnDisk = db.prepare('PRAGMA page_count').get().page_count * db.prepare('PRAGMA page_size').get().page_size;
-  return { from, to, sessions, relevant, updated, totals, byRole, byFamily, byMode, mainByMode, bytesOnDisk };
+  const report = { from, to, sessions, relevant, updated, totals, byRole, byFamily, byMode, mainByMode, bytesOnDisk };
+  const adaptive = aggregateAdaptive(db, from, to, byMode, mainByMode);
+  if (adaptive) report.adaptive = adaptive;
+  return report;
 }
 
 async function metadata(path) {
@@ -277,6 +368,10 @@ function unchanged(file, before) {
     now.ctimeMs === before.ctimeMs && now.mtimeMs === before.mtimeMs && now.size === before.size : !now, 'REPORT');
 }
 
+function hasPeriod(db, table, from, to) {
+  return hasTable(db, table) && db.prepare(`SELECT 1 FROM ${table} WHERE day BETWEEN ? AND ? LIMIT 1`).get(from, to);
+}
+
 // Only exact bytes recorded for this path are ours, never a self-asserted JSON label.
 // A committed preparation covers either outcome of a crash between rename and COMMIT.
 async function stage(db, dir, clock, entry) {
@@ -286,22 +381,29 @@ async function stage(db, dir, clock, entry) {
   check(manual ? start === '' : ['daily', 'weekly'].includes(kind) && validDay(start), 'STORAGE');
   const file = join(dir, manual ? 'export.json' : `${kind}-${start}.json`);
   entry.file = file;
-  const from = manual ? clock.floor : start;
-  const to = manual ? clock.today : kind === 'weekly' ? shift(start, 6) : start;
+  let from = manual ? clock.floor : start;
+  let to = manual ? clock.today : kind === 'weekly' ? shift(start, 6) : start;
+  const repairExport = manual && !job.dirty;
   const info = await metadata(file);
   entry.info = info;
   let before = null;
+  if (repairExport && !info) return;
   if (info) {
-    check(info.isFile() && info.nlink === 1 && info.size <= reportLimit, 'REPORT');
+    const readable = info.isFile() && info.nlink === 1 && info.size <= reportLimit;
+    if (repairExport && !readable) return;
+    check(readable, 'REPORT');
     const data = await readFile(file);
     before = digest(data);
+    if (repairExport && before !== job.digest) return;
     check(before === job.digest || before === job.prepared, 'REPORT');
     if (!job.dirty) {
-      // A 0.2.1 writer can publish a valid digest without the extra counters.
-      // Repair only owned, incomplete reports on startup, never unrelated files.
-      if (Object.keys(JSON.parse(data).totals).some(key => DETAIL_KEYS.has(key))) return;
-      const available = await retry(() => hasDetails(db) &&
-        db.prepare('SELECT 1 FROM bucket_details WHERE day BETWEEN ? AND ? LIMIT 1').get(from, to));
+      // An older publisher can confirm its own digest without the side ledgers.
+      // A manual snapshot is optional: repair only its original period.
+      const saved = JSON.parse(data);
+      if (saved.adaptive) return;
+      if (manual) ({ from, to } = saved);
+      const available = await retry(() => hasPeriod(db, 'bucket_adaptive', from, to) ||
+        (!manual && !Object.keys(saved.totals).some(key => DETAIL_KEYS.has(key)) && hasPeriod(db, 'bucket_details', from, to)));
       if (!available) return;
     }
   }
@@ -313,8 +415,8 @@ async function stage(db, dir, clock, entry) {
   if (!report) return;
   entry.remove = !manual && !report.sessions;
   if (!entry.remove) {
-    const text = JSON.stringify({ format, period: kind, ...report, analysis: assess(report) }, null, 2) + '\n';
-    check(Buffer.byteLength(text) <= reportLimit, 'LIMIT');
+    const text = JSON.stringify({ format, period: kind, ...report, analysis: assess(report) }, null, report.adaptive ? 0 : 2) + '\n';
+    check(Buffer.byteLength(text) < reportLimit, 'LIMIT');
     entry.hash = digest(text);
     if (entry.hash !== before) {
       const path = join(dir, `nav-${randomUUID()}.tmp`);
@@ -398,7 +500,8 @@ function finishReports(db, prepared) {
 
 async function publish(db, dir, clock, initial) {
   const jobs = await retry(() => db.prepare(`SELECT * FROM reports WHERE dirty=1
-    ${initial ? "OR kind!='export'" : ''} ORDER BY kind, start`).all());
+    ${initial ? "OR kind!='export' OR EXISTS (SELECT 1 FROM sqlite_schema WHERE name='bucket_adaptive')" : ''}
+    ORDER BY kind, start`).all());
   let failed = false, exported = false, rescan = false;
   for (let offset = 0; offset < jobs.length; offset += 8) {
     const batch = jobs.slice(offset, offset + 8).map(job => ({ job }));

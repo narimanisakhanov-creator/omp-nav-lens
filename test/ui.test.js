@@ -204,3 +204,119 @@ test('экспорт не раскрывает домашний каталог �
   assert.match(failure, /REPORT/);
   assert.doesNotMatch(failure, /export\.json|private-user/);
 });
+
+const measuring = { state: 'measure', reason: 'insufficient', samples: 1, candidates: 0,
+  actions: 0, guards: 0, hintBytes: 0, improved: 0, repeated: 0, unknown: 0 };
+const live = {
+  ...state, version: '19.8.8', mode: 'adaptive', requestedMode: 'adaptive',
+  adaptive: { reason: 'consent', strategies: {
+    grep: measuring, read: measuring, lsp: measuring, overlap: measuring,
+    retry: { state: 'active', reason: 'ready', samples: 12, candidates: 5, actions: 3,
+      guards: 2, improved: 1, repeated: 1, unknown: 1, hintBytes: 194, p50: 0, p95: 21 },
+    route: { ...measuring, samples: 7, state: 'paused', reason: 'latency' },
+  } },
+};
+
+test('current-task controls distinguish measuring, acting and pausing on every live surface', () => {
+  for (const action of ['health', 'doctor', 'help', 'status']) {
+    const ru = render(action, live);
+    assert.match(ru, /^Nav Lens · adaptive · /);
+    assert.match(ru, /Действует: adaptive .*запрошен: adaptive .*согласие.*до конца задачи/);
+    assert.match(ru, /\/nav-lens adaptive .*одну задачу основного агента/);
+    assert.match(ru, /без автоматического повышения.*\/nav-lens observe.*\/nav-lens off/i);
+    assert.match(ru, /Замеры\/кандидаты\/действия\/отказы .*улучшение\/повтор\/неизвестно .*подсказки/);
+    assert.match(ru, /grep ≥2 .*измерение.*мало данных/);
+    assert.match(ru, /повтор ≥2 .*активна.*12\/5\/3\/2 .*1\/1\/1 .*194 Б .*p50\/p95: 0\/21 мс/);
+    assert.match(ru, /делегирование ≥3 .*пауза.*задержк/);
+    assert.match(ru, /60 с.*3 нов/);
+    const en = render(action, { ...live, language: 'en', decision: assess(report, 'en') });
+    assert.match(en, /Effective: adaptive .*requested: adaptive .*consent.*until task end/);
+    assert.match(en, /\/nav-lens adaptive .*one main-agent task/);
+    assert.match(en, /no automatic promotion.*\/nav-lens observe.*\/nav-lens off/i);
+    assert.match(en, /Samples\/candidates\/actions\/guards .*improved\/repeated\/unknown .*hints/);
+    assert.match(en, /retry ≥2 .*active.*12\/5\/3\/2 .*1\/1\/1 .*194 B .*p50\/p95: 0\/21 ms/);
+    assert.match(en, /routing ≥3 .*paused.*latency/);
+    assert.doesNotMatch(en, /[а-яё]|undefined|NaN|194 tokens|insufficient|hintBytes/iu);
+  }
+});
+
+test('an ended or unsupported request is not a running experiment and cannot leak a diagnostic', () => {
+  const ended = { ...live, mode: 'observe', adaptive: { reason: 'taskEnded', strategies: { read: measuring } } };
+  const ru = render('status', ended);
+  assert.match(ru, /^Nav Lens · observe · /);
+  assert.match(ru, /Действует: observe .*запрошен: adaptive .*задача завершена/);
+  assert.doesNotMatch(ru, /taskEnded|p50|p95:|undefined/);
+  const en = render('doctor', { ...ended, language: 'en', decision: assess(report, 'en'),
+    adaptive: { reason: 'unsupported', strategies: { read: { ...measuring, reason: 'private-file' }, 'private-tool': measuring } } });
+  assert.match(en, /Effective: observe .*requested: adaptive .*19\.8\.8.*openai-completions/);
+  assert.match(en, /Monitoring: active/);
+  assert.doesNotMatch(en, /private-|undefined|NaN/);
+});
+
+const period = {
+  ...report, byMode: { observe: sub, assist: { calls: 2 }, adaptive: { calls: 6 } },
+  adaptive: {
+    totals: { retry_samples: 36, retry_candidates: 14, retry_actions: 9, retry_guards: 5,
+      retry_improved: 4, retry_repeated: 2, retry_unknown: 3, retry_hintBytes: 731, retry_paused: 2,
+      outcome_success: 7, outcome_partial: 1, outcome_unknown: 1, children: 4, childKnown: 2,
+      childTokens: 85, incomplete: 1, waitMs: 120, usageTokens: 314, usageKnown: 5 },
+    byRole: { main: { outcome_success: 5, outcome_partial: 1 }, sub: { outcome_success: 2, outcome_unknown: 1 } },
+    byMode: { observe: { outcome_success: 2, outcome_unknown: 1 }, assist: { outcome_success: 1 },
+      adaptive: { outcome_success: 4, outcome_partial: 1 } },
+  },
+};
+
+test('period totals do not borrow task effects, mounted calls or unmeasured child costs', () => {
+  for (const action of ['today', 'week', 'report']) {
+    const data = { ...live, report: period };
+    const ru = render(action, data);
+    assert.match(ru, /По режимам .*observe: 3 .*assist: 2 .*adaptive: 6/);
+    assert.match(ru, /За период .*все режимы[\s\S]*повтор .*36\/14\/9\/5 .*4\/2\/3 .*731 Б .*пауз: 2/);
+    assert.match(ru, /Текущая задача[\s\S]*повтор ≥2 .*12\/5\/3\/2 .*194 Б/);
+    assert.match(ru, /основной: 6 .*субагенты: 3 .*observe: 3 .*assist: 1 .*adaptive: 5/);
+    assert.match(ru, /неполный охват.*2\/4 .*85 токенов.*120 мс/);
+    assert.match(ru, /314 токенов.*5/);
+    const en = render(action, { ...data, language: 'en', decision: assess(period, 'en') });
+    assert.match(en, /Period .*all modes[\s\S]*retry .*36\/14\/9\/5 .*4\/2\/3 .*731 B .*pauses: 2/);
+    assert.match(en, /Current task[\s\S]*retry ≥2 .*12\/5\/3\/2 .*194 B/);
+    assert.match(en, /success: 7 .*partial: 1 .*unknown: 1/);
+    assert.match(en, /main: 6 .*subagents: 3 .*observe: 3 .*assist: 1 .*adaptive: 5/);
+    assert.match(en, /partial coverage.*2\/4 .*85 tokens.*120 ms/);
+    assert.match(en, /314 tokens.*5/);
+    assert.doesNotMatch(en, /[а-яё]|undefined|NaN|731 tokens|outcome_|retry_/iu);
+  }
+});
+
+test('legacy records, an empty new sample and missing timings are not zero-cost actions', () => {
+  const legacy = render('week', state);
+  assert.match(legacy, /старые записи.*без замеров/i);
+  assert.doesNotMatch(legacy, /0\/0\/0|p50|запрошен/);
+  const en = { ...state, language: 'en', decision: assess(report, 'en') };
+  assert.match(render('today', en), /older records.*no measurements/i);
+  const sparse = { ...report, adaptive: { totals: { children: 2, incomplete: 1 }, byRole: {}, byMode: {} } };
+  const text = render('report', { ...en, report: sparse });
+  assert.match(text, /Period .*all modes[\s\S]*no samples/);
+  assert.match(text, /partial coverage.*—\/2/);
+  assert.doesNotMatch(text, /0 tokens|0 ms|0\/0\/0|undefined|NaN/);
+});
+
+test('zero accumulated child tokens need a measured child, independently of wait time', () => {
+  const data = (childKnown, incomplete) => render('today', { ...state, report: { ...report,
+    adaptive: { totals: { children: 1, childKnown, incomplete, childTokens: 0, waitMs: 17 }, byRole: {}, byMode: {} },
+  } });
+  assert.match(data(0, 1), /неполный охват.*0\/1 .*— токенов.*17 мс/);
+  assert.match(data(1, 0), /1\/1 .*0 токенов.*17 мс/);
+});
+
+test('default adaptive state without strategy detail renders safely as measurement', () => {
+  const ru = render('status', { ...state, mode: 'observe', requestedMode: 'observe',
+    adaptive: { reason: 'default', strategies: undefined } });
+  assert.match(ru, /Действует: observe .*запрошен: observe .*по умолчанию/);
+  assert.match(ru, /grep .*измерение.*мало данных/);
+  assert.doesNotMatch(ru, /TypeError|undefined|NaN/);
+  const en = render('status', { ...state, language: 'en', decision: assess(report, 'en'), requestedMode: 'observe',
+    adaptive: { reason: 'default', strategies: undefined } });
+  assert.match(en, /Effective: observe .*requested: observe .*default mode/);
+  assert.match(en, /grep .*measuring.*too few samples/);
+  assert.doesNotMatch(en, /TypeError|undefined|NaN|[а-яё]/iu);
+});

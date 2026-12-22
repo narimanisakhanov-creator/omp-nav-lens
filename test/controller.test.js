@@ -30,9 +30,9 @@ async function instance(dir, current = ctx, host = signature, disabled = false) 
   await app.start(current);
   return app;
 }
-async function temporaryController(t, current = ctx) {
+async function temporaryController(t, current = ctx, host = signature) {
   const dir = await mkdtemp(join(tmpdir(), 'nav-state-'));
-  const app = await instance(dir, current);
+  const app = await instance(dir, current, host);
   t.after(async () => {
     await app.close();
     await rm(dir, { recursive: true, force: true, maxRetries: 3 });
@@ -43,6 +43,40 @@ function feed(app, id, n, current = ctx) {
   app.message(pair(id, n)[0], current);
   app.result({ ...event, toolCallId: id }, current);
 }
+for (const parallel of [true, false]) {
+  test(`retry cost ${parallel ? 'excludes parallel' : 'includes single-call'} usage but reports each message once`, async t => {
+    const app = await temporaryController(t, ctx, { version: '19.8.8', compatible: true });
+    await app.command('adaptive', ctx);
+    const history = [];
+    let stamp = 0;
+    function read(path, success) {
+      const id = `read${++stamp}`, input = { path };
+      const content = [{ type: 'toolCall', id, name: 'read', arguments: input }];
+      if (parallel && success) content.push({ type: 'toolCall', id: `glob${stamp}`, name: 'glob', arguments: { path: '*.js' } });
+      const msg = { role: 'assistant', timestamp: stamp, content, usage: { totalTokens: success ? 1000 : 100 } };
+      history.push(msg);
+      app.message(msg, ctx);
+      for (const call of content) {
+        const result = { role: 'toolResult', toolName: call.name, toolCallId: call.id, input: call.arguments,
+          content: [{ type: 'text', text: success ? 'ok' : `Path '${path}' not found` }], isError: !success };
+        history.push(result);
+        app.result(result, ctx);
+      }
+    }
+    for (let i = 0; i < 3; i++) {
+      const path = `src/${'a'.repeat(120)}${i}.ts`;
+      read(path, false); read(path, false);
+      assert.equal(app.context(history, ctx)?.messages.at(-1).customType, 'nav-lens:hint');
+      read(path, true);
+    }
+    const state = await app.command('status', ctx);
+    assert.equal(state.totals.v5_usageTokens, 3600);
+    assert.equal(state.adaptive.strategies.retry.improved, 3);
+    assert.equal(state.adaptive.strategies.retry.state, parallel ? 'active' : 'paused');
+    if (!parallel) assert.equal(state.adaptive.strategies.retry.reason, 'cost');
+  });
+}
+
 test('no replay of previous history on resume, switch or repeated projection; advisor excluded', async t => {
   const dir = await directory(t);
   const app = await instance(dir);

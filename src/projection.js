@@ -1,5 +1,6 @@
 import { Buffer } from 'node:buffer';
 import { isCodePath } from './stats.js';
+import { sensitive } from './sensitivity.js';
 
 const minBytes = 768;
 const maxBytes = 16384;
@@ -8,20 +9,6 @@ const fields = new Set(['pattern', 'path', 'case', 'gitignore', 'skip', 'i']);
 const readFields = new Set(['path', 'i']);
 const globFields = new Set(['path', 'i', 'hidden', 'gitignore', 'limit']);
 
-// Search the literal spelling, never compile the user's regex. Stems also catch
-// camelCase, acronyms and joined identifiers; compound terms allow punctuation.
-const identity = /auth|(?:log|sign)[^a-z0-9]{0,12}(?:in|out)|credential|creds|secret|token|pass[^a-z0-9]{0,12}(?:word|wd|phrase)|bearer|jwt|cookie|session|mfa|oidc|saml|totp|(?:^|[^a-z])(?:otp|pwd|sso)/i;
-const identitySuffix = /Otp|OTP|Pwd|PWD|Sso|SSO/;
-const keys = /(?:api|private|signing|ssh|access|encryption|client)[^a-z0-9]{0,12}key|keychain|keystore|keypair|vault|certificate|(?:^|[\\/])keys?[.\\/]|\.ssh|\.pem\b|\.npmrc|\.netrc|id_rsa|database[-_.]?url/i;
-const access = /perm|privilege|access|rights|role|admin|acl|rbac|abac|secur|safety|guard|sandbox|(?:white|black)[-_. ]?list|csrf|cors|policy|policies|allow|deny|denied|capabilit|entitlement|isowner|can[-_. ]?(?:read|write|edit|delete|view|manage|modify)/i;
-const credentialUrl = /:\/\/[^\s/:@]+:[^\s/@]+@/;
-const security = /sensitive[-_. ]?data|protect|vulnerab|exploit|xss|injection|unsafe|untrusted|hardening|encrypt|decrypt|tls|(?:^|[^a-z])(?:cve|csp)\b/i;
-const settings = /config|settings?|preferences|cfg|env|feature|flag|toggle|rollout|launchdarkly|argv|experimental|--[a-z]|debug|dry[-_. ]?run|__dev__|(?:is|use)[-_. ]?(?:prod\b|dev\b|staging|production|development)|(?:runtime|kill)[^a-z0-9]{0,12}(?:switch|option|gate|mode)|enable|disable/i;
-const protectedIntent = /авторизац|аутентиф|секрет|парол|токен|(?:^|[^а-яё])ключ|уч[её]тн|доступ|(?:^|[^а-яё])прав(?:а|о|у|ами|ил|[^а-яё]|$)|разрешен|привилег|рол(?:ь|е[йв]|и|ям)|безопас|политик|настро[йе]|конфиг|флаг|переключател|фич|окружен/i;
-function sensitive(value) {
-  return identity.test(value) || identitySuffix.test(value) || keys.test(value) || access.test(value) || security.test(value) ||
-    settings.test(value) || protectedIntent.test(value) || credentialUrl.test(value);
-}
 const nonempty = value => typeof value === 'string' && /\S/.test(value);
 const optionalBoolean = value => value == null || typeof value === 'boolean';
 const optionalSkip = value => value == null || (Number.isSafeInteger(value) && value >= 0);
@@ -54,7 +41,7 @@ function markerFor(args) {
 }
 
 const flagged = value => value !== undefined && value !== false;
-const partialNotice = /^[\t ]*(?:\[?(?:output |results? )?truncated\b|binary file |missing paths?:|more than \d+ matches in |cut, \d+ B\. Call ctx_search)/im;
+const partialNotice = /^[\t ]*(?:\[?(?:output |results? )?truncated\b|binary file |missing paths?:|more than \d+ matches in |cut, (?:stored whole|\d+ B)\. Call ctx_search)/im;
 
 function incomplete(data) {
   return data.isError || data.error || data.errorMessage || data.useless || data.excludeFromContext ||
@@ -223,7 +210,7 @@ function batch(message, messages, first, end, seen) {
 }
 
 // Derive the projection from this request alone. No cross-request text or hash cache.
-export function project(messages, assist, eligible, presented) {
+export function project(messages, assist, eligible, presented, current) {
   let output = messages, duplicates = 0, bytes = 0;
   const matches = [], seen = new Map();
   const events = eligible && new Set();
@@ -255,7 +242,7 @@ export function project(messages, assist, eligible, presented) {
       const duplicate = previous !== undefined && previous.text === text && previous.revision === query.revision &&
         previous.call.tag === query.call.tag && previous.call.revision === query.call.revision &&
         previous.message.tag === message.tag && previous.message.revision === message.revision &&
-        sameEvidence(previous.result, result);
+        sameEvidence(previous.result, result) && (!current || current(result, query.revision));
       presented?.(message.timestamp, result.toolCallId, key, text, duplicate, result);
       if (!authorized) continue;
       if (!duplicate) { seen.set(key, query); continue; }

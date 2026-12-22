@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.0
+
+- Added one-task `/nav-lens adaptive` on OMP 19.8.8: stricter grep admission and optional next-step hints for reads, recovery, LSP and delegation. New counters distinguish incomplete evidence, unknown outcomes and the cost of hints. `observe` is still the default.
+- На OMP 19.8.8 команда `/nav-lens adaptive` включает на одну задачу строгий отбор дублей grep и подсказки для чтений, ошибок, LSP и поручений. Отчёт показывает неопределённые исходы, неполные данные и затраты на подсказки. По умолчанию остаётся `observe`.
+
 ## 0.4.0
 
 - `assist` now checks both original events, matched file revisions and the effective search scope. It keeps partial results and detected security, policy and configuration checks in full. Markers name the query and scope; a controller failure leaves the original context intact.

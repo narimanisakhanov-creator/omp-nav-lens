@@ -61,9 +61,10 @@ async function fixtures(cwd, files) {
   }
 }
 
-async function workspace(root, cwd, { commands, config, withExtension }, baseUrl) {
+async function workspace(root, cwd, { commands, config, withExtension, adaptive, profile }, baseUrl) {
   // isolated verifies `omp config path` against the temporary HOME before any link.
-  const { home, options, cli } = await isolated(root);
+  const { home, options, cli } = profile ?? await isolated(root);
+  if (adaptive) assert.equal(cli('--version'), 'omp/19.8.8', 'adaptive RPC requires the verified host');
   options.cwd = cwd;
   await mkdir(join(cwd, '.omp'), { recursive: true });
   await writeFile(join(cwd, '.omp', 'config.yml'), '{}');
@@ -79,7 +80,7 @@ async function workspace(root, cwd, { commands, config, withExtension }, baseUrl
     [provider]: { api: 'openai-completions', type: 'localai', auth: 'none', baseUrl,
       models: [{ id: modelId, reasoning: false, contextWindow: 128000, maxTokens: 4096 }] },
   } }));
-  if (withExtension === 'linked') {
+  if (withExtension === 'linked' && !profile) {
     const manifest = JSON.parse(await readFile(join(packageDir, 'package.json'), 'utf8'));
     if (manifest.name !== 'omp-nav-lens' || !manifest.omp?.extensions?.includes('./src/index.js')) {
       throw new Error('Not the expected Nav Lens package');
@@ -116,10 +117,24 @@ async function countTokens(options, input) {
   return encodings;
 }
 
+// OMP serializes a non-displayed agent custom as a trailing synthetic user message.
+// Return its entire text to the scenario for exact, case-specific verification. Never
+// strip arbitrary user/system messages, metadata, or mixed content from the envelope.
+function advisoryText(messages, hints) {
+  const tail = messages.at(-1), part = tail?.content?.[0];
+  if (hints !== 1 || messages.at(-2)?.role !== 'tool' || tail?.role !== 'user' || Object.keys(tail).length !== 2 ||
+      !Array.isArray(tail.content) || tail.content.length !== 1 || part?.type !== 'text' || Object.keys(part).length !== 2 ||
+      typeof part.text !== 'string') throw new Error('Unexpected advisory carrier');
+  const wrapped = /^<system-reminder>\s*(Nav Lens: [^<>\r\n]+?)\s*<\/system-reminder>$/.exec(part.text);
+  const hint = wrapped?.[1] ?? part.text;
+  if (!/^Nav Lens: [^<>\r\n]+$/.test(hint) || Buffer.byteLength(hint) > 240) throw new Error('Invalid advisory text');
+  return hint;
+}
+
 function scriptedProvider(observed, cwd, tokenize, captureRequest) {
   const { requests, measurements } = observed;
   const full = captureRequest || tokenize === 'request';
-  let batches, next, callId = 0, compact = false, previous, previousPreamble, failure;
+  let batches, next, callId = 0, compact = false, previous, previousPreamble, failure, dispatched;
   const pending = tokenize ? new Map() : undefined;
   const server = createServer(async (req, res) => {
     if (req.method !== 'POST' || req.url !== '/v1/chat/completions') {
@@ -128,6 +143,8 @@ function scriptedProvider(observed, cwd, tokenize, captureRequest) {
       return;
     }
     try {
+      const batchMs = dispatched == null ? undefined : performance.now() - dispatched;
+      dispatched = undefined;
       const raw = await text(req);
       const body = JSON.parse(raw);
       if (body?.model !== modelId || !Array.isArray(body.messages) || (!compact && !batches)) {
@@ -159,13 +176,16 @@ function scriptedProvider(observed, cwd, tokenize, captureRequest) {
             calls.push({ id: call.id, name: call.function.name, args: JSON.parse(call.function.arguments) });
           }
         }
-        // Only the independently audited tool content may differ anywhere in the body.
+        // Independently check all tool content and the single optional terminal hint.
+        // Tokenize and size the *unmodified* request, including the hint and its carrier.
+        const advisory = hints ? advisoryText(body.messages, hints) : undefined;
         const toolMessages = new Set(requests.at(-1));
         const envelopeHash = hash('sha256', JSON.stringify(body, function (key, value) {
+          if (advisory && this === body && key === 'messages') return value.slice(0, -1);
           return key === 'content' && toolMessages.has(this) ? null : value;
         }));
         const payloadHash = tokenize && hash('sha256', raw);
-        measurements.push({ payloadBytes, payloadHash, hints, envelopeHash, calls });
+        measurements.push({ payloadBytes, payloadHash, hints, advisory, envelopeHash, calls, batchMs });
         pending?.set(payloadHash, raw);
       } else {
         const messages = body.messages.slice(start);
@@ -209,6 +229,7 @@ function scriptedProvider(observed, cwd, tokenize, captureRequest) {
         created: Math.floor(Date.now() / 1000), choices: [{ index: 0, delta, finish_reason }],
       })}\n\n`;
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      if (full && calls) dispatched = performance.now();
       res.end(chunk({ role: 'assistant', ...delta }, null) + chunk({}, calls ? 'tool_calls' : 'stop') + 'data: [DONE]\n\n');
     } catch {
       // Do not surface parse errors containing provider input.
@@ -237,8 +258,8 @@ function scriptedProvider(observed, cwd, tokenize, captureRequest) {
       compact = false;
     },
     async finish(options, cache) {
-      if (!tokenize) return;
       if (failure) throw failure;
+      if (!tokenize) return;
       for (const m of measurements) {
         const key = full ? m.payloadHash : m.dialogHash;
         if (!cache.has(key)) cache.set(key, await countTokens(options, pending.get(key)));
@@ -250,7 +271,7 @@ function scriptedProvider(observed, cwd, tokenize, captureRequest) {
   };
 }
 
-async function rpc(options, { withExtension, commands, persistent, baseUrl, script, steps }, observed, session) {
+async function rpc(options, { withExtension, commands, persistent, baseUrl, script, steps, adaptive }, observed, session) {
   const extension = withExtension === 'linked' ? [] : ['--no-extensions', ...(withExtension ? ['-e', packageDir] : [])];
   const child = spawn(omp, [
     '--mode', 'rpc', '--offline', `--model=${provider}/${modelId}`, ...extension, '--no-title',
@@ -269,6 +290,7 @@ async function rpc(options, { withExtension, commands, persistent, baseUrl, scri
   child.stdin.once('error', fail);
   const timer = setTimeout(() => fail(new Error('OMP RPC timed out')), 60000);
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  const started = observed.toolMs && new Map();
   let sequence = 0;
   async function waitFor(type, id) {
     for (;;) {
@@ -276,7 +298,19 @@ async function rpc(options, { withExtension, commands, persistent, baseUrl, scri
       if (done) throw failure ?? new Error(`OMP exited before ${type}`);
       let frame;
       try { frame = JSON.parse(value); } catch { throw new Error('Invalid RPC frame'); }
-      if (frame.type === 'tool_execution_end') observed.results.push(frame);
+      if (frame.type === 'tool_execution_start' && started) {
+        if (!frame.toolCallId || started.has(frame.toolCallId)) throw new Error('Invalid tool execution start');
+        started.set(frame.toolCallId, performance.now());
+      }
+      if (frame.type === 'tool_execution_end') {
+        if (started) {
+          const began = started.get(frame.toolCallId);
+          if (began == null) throw new Error('Missing tool start');
+          observed.toolMs.push(performance.now() - began);
+          started.delete(frame.toolCallId);
+        }
+        observed.results.push(frame);
+      }
       if (frame.type === 'extension_ui_request' && frame.method === 'notify') observed.notices.push(frame.message);
       if (frame.type === 'extension_error' || frame.type === 'rpc_frame_error') throw new Error(frame.type);
       if (frame.type === 'response' && !frame.success) throw new Error(`RPC ${frame.command} failed`);
@@ -293,6 +327,7 @@ async function rpc(options, { withExtension, commands, persistent, baseUrl, scri
     if (model.provider !== provider || model.id !== modelId || model.baseUrl !== baseUrl) {
       throw new Error('OMP did not select the loopback model');
     }
+    if (adaptive) assert.equal(model.api, 'openai-completions', 'adaptive RPC requires the verified model API');
     return sessionId;
   }
   async function control({ rpc, fields, files }) {
@@ -336,6 +371,7 @@ async function rpc(options, { withExtension, commands, persistent, baseUrl, scri
       script.end();
     }
     const { messages } = (await command('get_messages')).data;
+    if (started?.size) throw new Error('Unfinished tool execution');
     child.stdin.end();
     const code = await closed;
     if (failure) throw failure;
@@ -349,19 +385,22 @@ async function rpc(options, { withExtension, commands, persistent, baseUrl, scri
 }
 
 async function execute(root, cwd, { withExtension = true, commands = false, config = {}, persistent = false,
-  readReport = false, steps, tokenize = false, captureRequest = false, disabled = false }, cache = new Map()) {
+  readReport = false, steps, tokenize = false, captureRequest = false, disabled = false, profile }, cache = new Map()) {
   const observed = { requests: [], results: [], notices: [], measurements: [], rpcResults: [] };
+  if (captureRequest || tokenize === 'request') observed.toolMs = [];
   const script = scriptedProvider(observed, cwd, tokenize, captureRequest);
   const { server } = script;
   try {
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
     const baseUrl = `http://127.0.0.1:${server.address().port}/v1`;
-    const options = await workspace(root, cwd, { commands, config, withExtension }, baseUrl);
+    const adaptive = steps.includes('/nav-lens adaptive');
+    const options = await workspace(root, cwd, { commands, config, withExtension, adaptive, profile }, baseUrl);
     if (disabled) options.env.NAV_LENS_DISABLED = '1';
     const session = { turn: 0 };
-    const processSteps = part => rpc(options, { withExtension, commands, persistent, baseUrl, script, steps: part }, observed, session);
+    const processSteps = part => rpc(options, { withExtension, commands, persistent, baseUrl, script, steps: part, adaptive }, observed, session);
     const restart = steps.findIndex(step => step.rpc === 'restart');
+    const rpcStart = performance.now();
     if (restart !== -1) {
       if (!persistent) throw new Error('Restart requires a persistent isolated profile');
       observed.beforeRestart = await processSteps(steps.slice(0, restart));
@@ -369,7 +408,6 @@ async function execute(root, cwd, { withExtension = true, commands = false, conf
       session.resume = session.id;
       observed.rpcResults.push({ rpc: 'restart', success: true, data: { sessionId: session.id } });
     }
-    const rpcStart = performance.now();
     observed.messages = await processSteps(restart === -1 ? steps : steps.slice(restart + 1));
     observed.rpcMs = Math.round(performance.now() - rpcStart);
     const dir = join(options.env.HOME, '.omp-nav-lens');
@@ -397,6 +435,25 @@ async function execute(root, cwd, { withExtension = true, commands = false, conf
   } finally {
     server.close();
     server.closeAllConnections();
+  }
+}
+
+// One disposable HOME survives the whole upgrade chain. Keep CLI operations
+// rooted in the original sandbox, separate from the tool working directory.
+export async function linkedReads(root, profile, adaptive) {
+  const cwd = join(root, 'work');
+  await mkdir(cwd, { recursive: true });
+  await fixtures(cwd, { 'item.ts': 'export const item = 42;' });
+  const read = { name: 'read', args: { path: 'item.ts' } };
+  const files = ['config.yml', 'models.yml'].map(name => join(profile.home, '.omp', 'agent', name));
+  const original = await Promise.all(files.map(file => readFile(file)));
+  try {
+    return await execute(root, cwd, { withExtension: 'linked', readReport: 'published', captureRequest: true,
+      profile: { ...profile, options: { ...profile.options, env: { ...profile.options.env } } },
+      steps: [...(adaptive ? ['/nav-lens adaptive'] : []), [[read], [read]], '/nav-lens health'] });
+  } finally {
+    // The discovery-only RPC uses the original offline commands model.
+    await Promise.all(files.map((file, i) => writeFile(file, original[i])));
   }
 }
 
@@ -467,19 +524,25 @@ export async function sharedSessions(scenarios) {
 }
 
 // Audit before teardown; no request body, profile path or system text in the return value.
-export async function pairedScenarios({ files, steps }, audit) {
+export async function pairedScenarios({ files, steps, modes = ['baseline', 'observe', 'assist', 'adaptive'],
+  tokenize = true, adaptiveSteps, persistent = false }, audit) {
   const root = await mkdtemp(join(tmpdir(), 'nav-pair-'));
   try {
-    const cwd = join(root, 'work'), cache = new Map();
-    await mkdir(cwd);
-    async function run(mode, command) {
-      await fixtures(cwd, files); // restore the pre-mutation corpus at the same cwd
-      return execute(join(root, mode), cwd, { tokenize: 'request', readReport: 'published',
-        steps: [command, ...steps, '/nav-lens'] }, cache);
+    const cwd = join(root, 'work'), cache = new Map(), runs = {};
+    for (const mode of modes) {
+      if (!['baseline', 'observe', 'assist', 'adaptive'].includes(mode)) throw new Error('Invalid paired profile');
+      // Same absolute path in the first user reminder, but no surviving workspace, profile,
+      // session or store. The only shared cache maps exact request digests to token counts.
+      await mkdir(cwd);
+      await fixtures(cwd, files);
+      const enabled = mode !== 'baseline';
+      const command = mode === 'observe' ? '/nav-lens' : `/nav-lens ${mode}`;
+      const script = mode === 'adaptive' && adaptiveSteps ? adaptiveSteps : enabled ? [command, ...steps, '/nav-lens'] : steps;
+      runs[mode] = await execute(join(root, mode), cwd, { withExtension: enabled, captureRequest: true, persistent,
+        tokenize: tokenize && 'request', readReport: enabled && 'published', steps: script }, cache);
+      await rm(cwd, { recursive: true, maxRetries: 5 });
     }
-    const observe = await run('observe', '/nav-lens');
-    const assist = await run('assist', '/nav-lens assist');
-    return await audit(observe, assist);
+    return await audit(runs);
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 5 });
   }

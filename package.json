@@ -1,8 +1,8 @@
 {
   "name": "omp-nav-lens",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
-  "description": "Measure OMP code navigation and optionally fold exact duplicate search results in model context.",
+  "description": "Measure OMP navigation, fold verified duplicate searches or opt into one-task recovery hints.",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -16,9 +16,9 @@
   "files": ["src/", "assets/banner.svg", "assets/logo.svg", "assets/demo.gif", "assets/report.png", "README.ru.md", "SECURITY.md", "CHANGELOG.md"],
   "omp": { "extensions": ["./src/index.js"] },
   "scripts": {
-    "test": "node --test test/projection.test.js test/transport.test.js test/stats.test.js test/lsp-breakdown.test.js test/store.test.js test/policy.test.js test/controller.test.js test/ui.test.js test/health.test.js test/permission.test.js",
+    "test": "node --test test/projection.test.js test/transport.test.js test/stats.test.js test/lsp-breakdown.test.js test/store.test.js test/policy.test.js test/controller.test.js test/ui.test.js test/health.test.js test/permission.test.js test/adaptive.test.js test/reading.test.js test/outcomes.test.js test/delegation.test.js",
     "paired": "node --test test/paired.test.js",
-    "proof": "node --test --test-concurrency=1 test/omp.test.js test/lifecycle.test.js test/install.test.js test/automatic.test.js",
+    "proof": "node --test --test-concurrency=1 test/omp.test.js test/lifecycle.test.js test/install.test.js test/automatic.test.js test/adaptive-omp.test.js",
     "bench": "node --test test/omp.test.js && node test/overhead.js",
     "proof:published": "node test/marketplace.js --published",
     "proof:package": "python scripts/release.py --proof",

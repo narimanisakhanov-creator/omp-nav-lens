@@ -78,6 +78,27 @@ test('real OMP: fork, new, switch and process resume isolate counters without re
   assert.equal(run.report.byMode.observe.calls, 4);
 });
 
+test('real OMP: consent expires at compaction and cannot survive restart or a fork', async () => {
+  const long = Array.from({ length: 270 }, (_, i) => `export const price${i} = '${'item '.repeat(30)}';`).join('\n');
+  const run = await runScenario({
+    persistent: true, readReport: true,
+    config: { modelRoles, compaction: { methodOrder: ['soft'], keepRecentTokens: 4096, autoContinue: false } },
+    files: { 'first.ts': long, 'recent.ts': long, 'prices.ts': prices },
+    steps: [[[read('first.ts')]], [[read('recent.ts')]], '/nav-lens adaptive', { rpc: 'compact' }, '/nav-lens',
+      '/nav-lens adaptive', { rpc: 'fork' }, '/nav-lens', { rpc: 'remember' }, '/nav-lens adaptive',
+      { rpc: 'restart' }, '/nav-lens', [[grep], [grep], [grep]], '/nav-lens week'],
+  });
+  const compact = run.rpcResults.find(r => r.rpc === 'compact');
+  assert.ok(compact.success && compact.data.summary.trim() && compact.data.firstKeptEntryId);
+  assert.ok(run.rpcResults.every(r => r.success && !r.data?.cancelled));
+  assert.deepEqual(statuses(run).map(text => text.split(' · ')[1]),
+    ['adaptive', 'observe', 'adaptive', 'observe', 'adaptive', 'observe', 'observe']);
+  assert.equal(run.report.byMode.observe.calls, 5);
+  assert.equal(run.report.totals.folds ?? 0, 0);
+  assert.equal(run.report.totals.hints ?? 0, 0);
+  for (const result of run.requests.at(-1).slice(-3)) assert.match(result.content, /unitPrice23/);
+});
+
 test('real OMP: committed soft compaction clears the projection snapshot, not mode or counters', async () => {
   // Separate turns and distinct paths keep the older turn eligible for summarization, not superseded-read pruning.
   const source = name => Array.from({ length: 260 }, (_, i) =>

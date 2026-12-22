@@ -7,6 +7,8 @@ import { hash } from 'node:crypto';
 import test from 'node:test';
 import { Worker } from 'node:worker_threads';
 import { openStore } from '../src/store.js';
+import { DETAIL_KEYS, FAMILIES, KEYS } from '../src/metrics.js';
+import { V5_KEYS } from '../src/vocabulary.js';
 
 const today = '2026-12-13'; // Sunday
 const monday = '2026-12-07';
@@ -126,6 +128,132 @@ test('an old process cannot resurrect classifications after pruning and republis
   } finally { previous.close(); }
   const late = await open().ingest([row(2, { metrics: { calls: 1, repeatResults: 1, repeatNoPair: 1 } })]);
   assert.deepEqual(late.totals, { calls: 1, repeatResults: 1, repeatNoPair: 1 });
+});
+
+test('adaptive shares legacy assist buckets but never its counters or breakdown in new reports', async t => {
+  const { dir, open, read } = await fixture(t);
+  const first = open();
+  const old = await first.ingest([row(1, { mode: 'assist', metrics: { calls: 2, repeatReadExact: 1 } })]);
+  assert.equal(old.adaptive, undefined);
+  assert.equal(old.byMode.adaptive, undefined);
+  const action = row(2, { mode: 'adaptive', metrics: { calls: 3, repeatReadExact: 2, hints: 1,
+    v5_read_actions: 1, v5_outcome_success: 3 } });
+  await first.ingest([action, action,
+    row(3, { mode: 'assist', metrics: { calls: 1, v5_grep_samples: 1 } }),
+    row(4, { role: 'sub', family: 'sol', mode: 'adaptive', metrics: { calls: 2, v5_outcome_success: 2 } }),
+    row(5, { day: monday, metrics: { calls: 4, v5_outcome_unknown: 4 } })]);
+  await first.close();
+  const legacy = new DatabaseSync(join(dir, dbName));
+  try {
+    assert.equal(legacy.prepare('PRAGMA user_version').get().user_version, 3);
+    for (const { mode, metrics } of legacy.prepare('SELECT mode, metrics FROM buckets').all()) {
+      assert.ok(['observe', 'assist'].includes(mode));
+      assert.ok(Object.keys(JSON.parse(metrics)).every(key => KEYS.includes(key)));
+    }
+    const balance = JSON.parse(legacy.prepare('SELECT metrics FROM balance').get().metrics);
+    assert.deepEqual(balance, { calls: 12, hints: 1 });
+    const detail = legacy.prepare('SELECT mode, metrics FROM bucket_details').get();
+    assert.equal(detail.mode, 'assist');
+    assert.deepEqual(JSON.parse(detail.metrics), { repeatReadExact: 3 });
+    const bucket = legacy.prepare("SELECT metrics FROM buckets WHERE role='main' AND mode='assist'").get();
+    assert.deepEqual(JSON.parse(bucket.metrics), { calls: 6, hints: 1 });
+    legacy.exec(`UPDATE buckets SET metrics='{"calls":7,"hints":1}' WHERE role='main' AND mode='assist';
+      UPDATE balance SET metrics='{"calls":13,"hints":1}'`);
+  } finally { legacy.close(); }
+  const next = open();
+  const result = await next.ingest([action, row(6, { mode: 'adaptive', metrics: { calls: 1 } })]);
+  assert.deepEqual(result.totals, { calls: 14, hints: 1, repeatReadExact: 3 });
+  assert.deepEqual(result.byFamily.astra, { calls: 12, hints: 1, repeatReadExact: 3 });
+  assert.deepEqual(result.byRole.sub, { calls: 2 });
+  assert.deepEqual(result.byMode.assist, { calls: 4, repeatReadExact: 1 });
+  assert.deepEqual(result.mainByMode.assist, result.byMode.assist);
+  assert.deepEqual(result.byMode.adaptive, { calls: 6, hints: 1, repeatReadExact: 2 });
+  assert.deepEqual(result.mainByMode.adaptive, { calls: 4, hints: 1, repeatReadExact: 2 });
+  assert.deepEqual(result.adaptive, {
+    totals: { read_actions: 1, outcome_success: 5, grep_samples: 1, outcome_unknown: 4 },
+    byMode: { observe: { outcome_unknown: 4 }, assist: { grep_samples: 1 }, adaptive: { read_actions: 1, outcome_success: 5 } },
+    byRole: { main: { read_actions: 1, outcome_success: 3, grep_samples: 1, outcome_unknown: 4 }, sub: { outcome_success: 2 } },
+  });
+  assert.equal((await read(daily)).adaptive.totals.outcome_unknown, undefined);
+  await next.exportReport();
+  for (const name of [weekly, 'export.json']) {
+    const report = await read(name);
+    assert.deepEqual(report.adaptive, result.adaptive);
+    assert.deepEqual(report.byMode, result.byMode);
+    assert.doesNotMatch(JSON.stringify(report), /v5_|"session"|"id"/);
+  }
+});
+
+test('repair restores adaptive data after legacy publication, but does not recreate or claim manual exports', async t => {
+  const { dir, open, read } = await fixture(t);
+  const store = open();
+  await store.ingest([row(1, { mode: 'adaptive', metrics: { calls: 1, repeatReadExact: 1, v5_read_samples: 1 } })]);
+  const exported = await store.exportReport();
+  const legacy = new DatabaseSync(join(dir, dbName));
+  try {
+    for (const name of [daily, weekly, 'export.json']) {
+      const report = await read(name);
+      delete report.adaptive;
+      for (const modes of [report.byMode, report.mainByMode]) {
+        modes.assist = modes.adaptive;
+        delete modes.adaptive;
+      }
+      const body = JSON.stringify(report);
+      await writeFile(join(dir, name), body);
+      legacy.prepare('UPDATE reports SET digest=?, dirty=0 WHERE kind=?').run(hash('sha256', body), report.period);
+    }
+    await store.view('week');
+    for (const name of [daily, weekly, 'export.json']) {
+      const report = await read(name);
+      assert.deepEqual(report.adaptive.totals, { read_samples: 1 });
+      assert.deepEqual(report.mainByMode.assist, {});
+      assert.deepEqual(report.byMode.adaptive, { calls: 1, repeatReadExact: 1 });
+    }
+    await rm(exported);
+    await open().view('all');
+    await assert.rejects(stat(exported), { code: 'ENOENT' });
+    await writeFile(exported, 'user data');
+    await open().view('all');
+    assert.equal(await readFile(exported, 'utf8'), 'user data');
+    legacy.exec(`DELETE FROM sessions; DELETE FROM seen; DELETE FROM buckets; UPDATE balance SET metrics='{}'`);
+  } finally { legacy.close(); }
+  const reused = await store.ingest([row(1, { mode: 'assist' })]);
+  assert.deepEqual(reused.byMode, { observe: {}, assist: { calls: 1, code: 1 } });
+  assert.equal(reused.adaptive, undefined);
+  assert.equal((await read(daily)).adaptive, undefined);
+});
+
+test('a retained adaptive overflow rolls back both ledgers and releases the ID for replay after expiry', async t => {
+  const { open } = await fixture(t);
+  const store = open();
+  await store.ingest([row(1, { day: monday, metrics: { v5_childTokens: Number.MAX_SAFE_INTEGER } })]);
+  const next = row(2, { role: 'sub', family: 'sol', mode: 'adaptive', metrics: { calls: 1, v5_childTokens: 1 } });
+  await assert.rejects(store.ingest([row(3, { metrics: { calls: 2, repeatReadExact: 2 } }), next]), { code: 'LIMIT' });
+  assert.equal((await store.view('today')).sessions, 0);
+  const retained = await open({ retention: 1 }).ingest([next]);
+  assert.deepEqual(retained.totals, { calls: 1 });
+  assert.deepEqual(retained.adaptive.totals, { childTokens: 1 });
+  assert.deepEqual(retained.byMode.adaptive, { calls: 1 });
+});
+
+test('dense reports keep every approved counter below the 64 KiB legacy reader limit', async t => {
+  const { dir, open, read } = await fixture(t);
+  const store = open();
+  const amount = Math.floor(Number.MAX_SAFE_INTEGER / (6 * FAMILIES.length));
+  const metrics = Object.fromEntries([...KEYS, ...DETAIL_KEYS, ...V5_KEYS].map(key => [key, amount]));
+  const rows = [];
+  for (const family of FAMILIES) for (const role of ['main', 'sub']) for (const mode of ['observe', 'assist', 'adaptive']) {
+    rows.push(row(rows.length + 1, { family, role, mode, metrics }));
+  }
+  await store.ingest(rows);
+  await store.exportReport();
+  for (const name of [daily, weekly, 'export.json']) {
+    assert.ok((await stat(join(dir, name))).size < 64 * 1024);
+    const report = await read(name);
+    assert.equal(report.byFamily.astra.calls, amount * 6);
+    assert.equal(report.adaptive.totals.route_markerBytes, amount * rows.length);
+    assert.equal(report.adaptive.byMode.adaptive.grep_samples, amount * FAMILIES.length * 2);
+  }
 });
 
 test('a detail overflow across families cannot leave a committed event', async t => {
@@ -453,6 +581,9 @@ test('only strict pseudonyms, dates, dimensions and additive counters reach disk
     { day: '2026-11-31' }, { day: '2026-12-14' }, { day: '2026-1-01' }, { input: secret },
     { metrics: { [secret]: 1 } }, { metrics: { code: -1 } }, { metrics: { code: 0.1 } },
     { metrics: { calls: Number.MAX_SAFE_INTEGER + 1 } }, { metrics: { calls: secret } },
+    { metrics: { [`v5_${secret}`]: 1 } }, { metrics: { v5_read_actions: secret } },
+    { metrics: { v5_read_samples: -1 } }, { metrics: { v5_read_actions: 0.1 } },
+    { metrics: { v5_elapsedMs: Number.MAX_SAFE_INTEGER + 1 } }, { metrics: { v5_outcome_private: 1 } },
     { metrics: { calls: 1, toJSON: () => secret } }, { metrics: ['private-input'] },
   ]) await assert.rejects(store.ingest([row(1), row(2, bad)]), { code: 'INVALID' });
   assert.equal((await store.view('all')).sessions, 0);

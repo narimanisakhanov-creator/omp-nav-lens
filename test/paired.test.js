@@ -86,7 +86,10 @@ function plan(fixtures, steps) {
       lengths.push(calls.length);
     }
   }
-  return { files, steps, calls, lengths, labels };
+  const consentRequests = steps[0].filter(Array.isArray).length + 1;
+  const consentCalls = lengths[consentRequests - 1];
+  const consentPairs = calls.slice(0, consentCalls).filter(row => row.label === 'exact').length;
+  return { files, steps, calls, lengths, labels, consentRequests, consentCalls, consentPairs };
 }
 
 function singleText(content, where) {
@@ -145,14 +148,15 @@ function checkPrivacy(mode, run, { calls, files }) {
   assertPrivate(mode, run, controls);
 }
 
+const modes = ['baseline', 'observe', 'assist', 'adaptive'];
+const statusHint = 'Nav Lens: check the actual status and new evidence before retrying.';
+
 function audit(mode, run, plan, baseline) {
-  const { calls, lengths } = plan;
-  checkPrivacy(mode, run, plan);
-  const statuses = run.notices.filter(message => message.startsWith('Nav Lens · '));
-  assert.equal(statuses.length, 2);
-  assert.ok(statuses.every(s => s.startsWith(`Nav Lens · ${mode} ·`) && !s.includes('Мониторинг: ошибка')),
-    `${mode} must be active before and after the tasks`);
+  const { calls, lengths, consentRequests, consentCalls, consentPairs } = plan;
   const { output, errors, history } = originals(mode, run, plan);
+  assert.deepEqual(run.messages.filter(m => m.role === 'user').map(m => m.content),
+    plan.steps.map((_, i) => [{ type: 'text', text: `Scenario ${i + 1}` }]));
+  assert.ok(!JSON.stringify(run.messages).includes('Nav Lens:'), `${mode}: history injection`);
   if (run !== baseline) {
     // Compare the entire saved conversation, excluding volatile per-message timing/usage.
     assert.equal(run.messages.length, baseline.messages.length);
@@ -162,38 +166,66 @@ function audit(mode, run, plan, baseline) {
         `saved message ${i + 1} differs between modes`);
     }
   }
-  assert.ok(run.weekly?.mainByMode?.[mode], `${mode}: no published main-agent totals`);
-  const stats = run.weekly.mainByMode[mode];
-  assert.equal(run.weekly.totals.calls, run.results.length);
-  assert.equal(stats.calls, run.results.length);
-  assert.equal(run.weekly.sessions, 1);
-  assert.equal(stats.errors ?? 0, errors);
-  assert.equal(run.weekly.totals.faults ?? 0, 0);
+  if (mode === 'baseline') {
+    assert.deepEqual(run.reports, []);
+    assert.ok(!run.notices.some(s => s.includes('Nav Lens')));
+  } else {
+    checkPrivacy(mode, run, plan);
+    const statuses = run.notices.filter(message => message.startsWith('Nav Lens · '));
+    const end = mode === 'adaptive' ? 'observe' : mode;
+    assert.equal(statuses.length, 2);
+    assert.ok(statuses.every((s, i) => s.startsWith(`Nav Lens · ${i ? end : mode} ·`) && !s.includes('Мониторинг: ошибка')),
+      `${mode}: unexpected consent state before or after the tasks`);
+    assert.ok(run.weekly?.mainByMode?.[mode], `${mode}: no published main-agent totals`);
+    const stats = run.weekly.mainByMode[mode];
+    assert.equal(run.weekly.totals.calls, run.results.length);
+    assert.equal(stats.calls, mode === 'adaptive' ? consentCalls : run.results.length);
+    if (mode === 'adaptive') {
+      assert.equal(run.weekly.mainByMode.observe?.calls ?? 0, calls.length - consentCalls);
+      assert.equal(stats.candidates ?? 0, consentPairs);
+    }
+    assert.equal(run.weekly.sessions, 1);
+    assert.equal(stats.errors ?? 0, errors);
+    assert.equal(run.weekly.totals.errors ?? 0, errors);
+    assert.equal(run.weekly.totals.faults ?? 0, 0);
+  }
   assert.equal(run.requests.length, lengths.length);
   assert.equal(run.measurements.length, lengths.length);
+  assert.equal(run.toolMs.length, calls.length);
+  assert.ok(run.rpcMs > 0);
   const marked = new Set(), tokens = {};
   const encodings = Object.keys(baseline.measurements[0].encodings);
-  let bytes = 0, presentations = 0, markers = 0, falseFolds = 0, missed = 0, losses = 0;
+  let payloadBytes = 0, presentations = 0, markers = 0, falseFolds = 0, missed = 0, losses = 0, hints = 0, hintBytes = 0;
   for (const [i, count] of lengths.entries()) {
-    const m = run.measurements[i], tools = run.requests[i];
+    const m = run.measurements[i], tools = run.requests[i], reference = baseline.measurements[i];
     const where = `${mode} request ${i + 1}`;
-    assert.equal(m.hints, 0, where);
+    const active = mode === 'adaptive' && i < consentRequests;
+    if (m.hints) {
+      // Only a one-shot advisory on the second intentional failure can be outside the envelope.
+      assert.ok(active && i === lengths.length - 1 && calls.at(-1).original?.label === 'error', where);
+      assert.equal(m.hints, 1, where);
+      assert.ok(m.advisory === statusHint, `${where}: unexpected advisory or scenario data`);
+      hints++;
+      hintBytes += Buffer.byteLength(statusHint);
+    } else assert.equal(m.hints, 0, where);
     assert.equal(tools.length, count, where);
     assert.equal(m.calls.length, count, where);
-    assert.ok(m.envelopeHash === baseline.measurements[i].envelopeHash, `${where}: request changed outside tool content`);
-    assert.ok(m.payloadBytes > 0 && Object.keys(m.encodings).length === encodings.length, where);
-    bytes += m.payloadBytes;
+    assert.ok(m.envelopeHash === reference.envelopeHash, `${where}: request changed outside audited content`);
+    assert.ok(m.payloadBytes > 0 && m.payloadBytes <= reference.payloadBytes * 1.1, `${where}: request bytes`);
+    assert.deepEqual(Object.keys(m.encodings).sort(), encodings.slice().sort(), where);
+    payloadBytes += m.payloadBytes;
     for (const name of encodings) {
-      assert.ok(m.encodings[name] > 0, `${where}: incomplete token counts`);
+      assert.ok(m.encodings[name] > 0 && m.encodings[name] <= reference.encodings[name] * 1.1, `${where}: ${name}`);
       tokens[name] = (tokens[name] ?? 0) + m.encodings[name];
     }
+    const before = markers;
     const shown = new Map();
     for (const [j, tool] of tools.entries()) {
       const row = calls[j], call = m.calls[j], text = output.get(row);
       const at = `${where} result ${j + 1} (${row.label})`;
-      assert.ok(call.id === row.id && tool.tool_call_id === row.id && call.name === row.name &&
-        Object.entries(row.args).every(([key, value]) => call.args[key] === value), at);
-      const expected = mode === 'assist' && row.label === 'exact';
+      assert.ok(call.id === row.id && tool.tool_call_id === row.id && call.name === row.name, at);
+      assert.deepEqual(call.args, row.args, at);
+      const expected = (mode === 'assist' || active) && row.label === 'exact';
       const folded = typeof tool.content === 'string' && tool.content.startsWith('[Nav Lens: exact duplicate');
       if (folded) {
         markers++;
@@ -210,46 +242,82 @@ function audit(mode, run, plan, baseline) {
       shown.set(row, tool.content);
       presentations++;
     }
+    if (before === markers && !m.hints) assert.equal(m.payloadHash, reference.payloadHash, `${where}: changed full body`);
   }
-  return { sessions: run.weekly.sessions, calls: run.results.length, modeCalls: stats.calls, errors, history,
-    requests: run.requests.length, rpcMs: run.rpcMs, presentations, candidates: stats.candidates ?? 0, folds: stats.folds ?? 0,
-    markedCalls: marked.size, markers, falseFolds, missed, losses, bytes, tokens };
+  const totals = run.weekly?.totals, ledger = run.weekly?.adaptive?.byMode[mode];
+  if (mode !== 'baseline') {
+    assert.equal(totals.candidates ?? 0, plan.labels.exact ?? 0, `${mode}: eligible calls`);
+    assert.equal(totals.folds ?? 0, marked.size, `${mode}: recorded folds`);
+    assert.equal(totals.hints ?? 0, hints, `${mode}: recorded advisories`);
+    assert.ok(ledger, `${mode}: no strategy counters`);
+    if (mode === 'adaptive') {
+      assert.equal(ledger.grep_candidates ?? 0, consentPairs);
+      assert.equal(ledger.grep_actions ?? 0, marked.size);
+      assert.equal(ledger.retry_actions ?? 0, hints);
+      assert.equal(ledger.retry_hintBytes ?? 0, hintBytes);
+      assert.equal(ledger.retry_unknown ?? 0, hints, 'no successful recovery inferred from silence');
+      assert.equal(ledger.retry_improved ?? 0, 0);
+    }
+  }
+  const batchMs = run.measurements.flatMap(m => m.batchMs == null ? [] : [m.batchMs]);
+  assert.equal(batchMs.length, lengths.length - plan.steps.length);
+  return { calls: run.results.length, intendedErrors: errors, history, requests: run.requests.length, presentations,
+    ...(totals && { sessions: run.weekly.sessions, modeCalls: run.weekly.mainByMode[mode].calls,
+      candidates: totals.candidates ?? 0, folds: totals.folds ?? 0, grepGuards: ledger.grep_guards ?? 0,
+      retryGuards: ledger.retry_guards ?? 0 }),
+    markedCalls: marked.size, markers, falseFolds, missed, losses, hints, hintBytes, payloadBytes, tokens,
+    timing: { toolMs: run.toolMs, batchMs, rpcMs: [run.rpcMs] } };
 }
 
 function add(totals, values) {
   for (const [name, n] of Object.entries(values)) totals[name] = (totals[name] ?? 0) + n;
 }
 
+function latency(samples, reference) {
+  assert.ok(samples.length && samples.every(n => Number.isFinite(n) && n >= 0));
+  samples.sort((a, b) => a - b);
+  const percentile = p => Number(samples[Math.ceil(samples.length * p) - 1].toFixed(3));
+  const p95 = percentile(0.95);
+  if (reference) assert.equal(samples.length, reference.n);
+  // External wall time includes host scheduling; it is not extension CPU time.
+  const disposition = !reference ? 'baseline' : samples.length < 3 ? 'insufficient'
+    : p95 > reference.p95 * 1.25 && p95 > reference.p95 + 5 ? 'review' : 'within';
+  return { n: samples.length, p50: percentile(0.5), p95, total: Math.round(samples.reduce((a, b) => a + b)), disposition };
+}
+
 async function measure(t, group, plans) {
-  const result = { scope: 'full-request-json', group, pairs: plans.length, tasks: 0, labels: {},
-    observe: { tokens: {} }, assist: { tokens: {} } };
+  const result = { scope: 'full-request-json', group, pairs: plans.length, tasks: 0, labels: {} };
+  for (const mode of modes) result[mode] = { tokens: {}, timing: { toolMs: [], batchMs: [], rpcMs: [] } };
   for (const [index, task] of plans.entries()) {
-    // pairedScenarios creates a new temporary root, with one HOME/process per mode.
-    const pair = await pairedScenarios(task, (observe, assist) => ({
-      observe: audit('observe', observe, task, observe), assist: audit('assist', assist, task, observe),
-    }));
-    const which = `${group} pair ${index + 1}`;
+    const pair = await pairedScenarios(task, runs => Object.fromEntries(modes.map(mode =>
+      [mode, audit(mode, runs[mode], task, runs.baseline)])));
     result.tasks += task.steps.length;
     add(result.labels, task.labels);
-    for (const mode of ['observe', 'assist']) {
-      const { tokens, ...counts } = pair[mode], total = result[mode];
+    for (const mode of modes) {
+      const { tokens, timing, ...counts } = pair[mode], total = result[mode];
       if (total.calls) assert.deepEqual(Object.keys(tokens).sort(), Object.keys(total.tokens).sort());
       add(total.tokens, tokens);
       add(total, counts);
-      assert.equal(counts.errors, task.labels.error ?? 0, `${which} ${mode}: tool errors`);
-      assert.equal(counts.candidates, task.labels.exact ?? 0, `${which} ${mode}: eligible calls`);
-      assert.equal(counts.folds, counts.markedCalls, `${which} ${mode}: recorded folds`);
+      for (const [name, values] of Object.entries(timing)) total.timing[name].push(...values);
+      assert.equal(counts.intendedErrors, task.labels.error ?? 0, `${group} pair ${index + 1} ${mode}: tool errors`);
     }
   }
-  t.diagnostic(JSON.stringify(result));
-  for (const run of [result.observe, result.assist]) {
+  for (const mode of modes) {
+    const run = result[mode];
+    for (const [name, samples] of Object.entries(run.timing)) {
+      run.timing[name] = latency(samples, mode === 'baseline' ? null : result.baseline.timing[name]);
+    }
     assert.equal(run.falseFolds, 0);
     assert.equal(run.missed, 0);
     assert.equal(run.losses, 0);
+    assert.equal(run.calls, result.baseline.calls);
   }
+  assert.equal(result.baseline.markedCalls, 0);
   assert.equal(result.observe.markedCalls, 0);
   assert.equal(result.assist.markedCalls, result.labels.exact);
+  assert.equal(result.adaptive.markedCalls, plans.reduce((sum, p) => sum + p.consentPairs, 0));
   assert.ok(result.assist.markers > result.assist.markedCalls, 'check replayed as well as first presentations');
+  t.diagnostic(JSON.stringify(result));
   return result;
 }
 
@@ -257,10 +325,17 @@ const { independent, transition } = corpus();
 
 test('real OMP: independent pairs preserve all results or their exact originals in each full request', async t => {
   const result = await measure(t, 'independent', independent);
-  assert.ok(result.observe.calls >= 100 && result.assist.calls >= 100);
-  assert.ok(result.observe.errors >= 2 && result.assist.errors >= 2, 'include repeated real tool failures');
+  for (const mode of modes) {
+    assert.equal(result[mode].calls, 103);
+    assert.equal(result[mode].intendedErrors, 2, 'include repeated real tool failures');
+  }
+  assert.equal(result.adaptive.markedCalls, result.labels.exact);
+  assert.ok(result.adaptive.markers > result.adaptive.markedCalls, 'replayed adaptive folds');
 });
 
 test('real OMP: a new user task cannot reuse older originals even when they are still visible', async t => {
-  await measure(t, 'transition', [transition]);
+  const { assist, adaptive } = await measure(t, 'transition', [transition]);
+  assert.equal(assist.markedCalls, 4);
+  assert.equal(adaptive.markedCalls, 2);
+  assert.equal(adaptive.markers, 2, 'the second user task must see every previous original');
 });

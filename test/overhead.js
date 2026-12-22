@@ -18,27 +18,41 @@ const summarize = samples => {
   return { n: samples.length, mean: Number((samples.reduce((a, b) => a + b, 0) / samples.length).toFixed(2)),
     ...Object.fromEntries(percentiles.map(q => [`p${q * 100}`, Number(samples[Math.ceil(q * samples.length) - 1].toFixed(2))])) };
 };
-for (const mode of ['observe', 'assist']) {
+for (const mode of ['observe', 'assist', 'adaptive']) {
 ctx.cwd = await mkdtemp(join(tmpdir(), 'nav-perf-'));
 const dir = join(ctx.cwd, 'state');
-const app = controller({ dir, activeTools: () => ['grep'], host: async () => ({ compatible: true, version: '19.6.0' }) });
+const app = controller({ dir, activeTools: () => ['grep'], host: async () => ({ compatible: true, version: '19.8.8' }) });
 const resultUs = [], contextUs = [], flushMs = [], messageUs = [];
+const projected = new Set();
 try {
   await writeFile(join(ctx.cwd, 'app.ts'), result.content[0].text);
   let before, after, state;
   try {
     await app.start(ctx);
     assert.equal((await app.command(mode, ctx)).mode, mode);
+    app.begin(ctx);
     before = process.memoryUsage();
     await measure();
     state = await app.command('week', ctx);
     after = process.memoryUsage();
   } finally { await app.close(); }
   assert.equal(state.report.totals.calls, count);
-  assert.equal(state.report.totals.candidates, count - count / 32);
   const m = state.report.totals;
-  if (state.decision.regression) assert.equal(state.mode, 'observe');
-  else assert.equal(m.folds ?? 0, mode === 'assist' ? m.candidates : 0);
+  assert.equal(state.error, undefined);
+  const expected = count - count / 32;
+  if (state.mode !== mode) {
+    // The vetoing request and first fresh observation cannot use pre-veto evidence.
+    assert.equal(state.mode, 'observe');
+    assert.equal(state.adaptive.reason, 'safety');
+    const boundary = state.report.mainByMode[mode].calls % 32;
+    assert.equal(m.candidates, expected - Number(boundary !== 1) - Number(boundary !== 0));
+  } else assert.equal(m.candidates, expected);
+  assert.equal(m.folds ?? 0, projected.size);
+  if (mode === 'adaptive') {
+    // With a single repeated key, the next two unchanged searches pause folding.
+    assert.equal(projected.size, 3);
+    assert.equal(state.report.adaptive.byMode.adaptive.grep_paused, 1);
+  } else assert.equal(projected.size, mode === 'observe' ? 0 : state.report.mainByMode.assist.candidates);
   const handlers = resultUs.concat(contextUs);
   let filesBytes = 0;
   for (const f of await readdir(dir)) filesBytes += (await stat(join(dir, f))).size;
@@ -64,8 +78,13 @@ async function measure() {
       app.result(event, ctx);
       resultUs.push((performance.now() - start) * 1000);
       start = performance.now();
-      app.context(messages, ctx);
+      const view = app.context(messages, ctx);
       contextUs.push((performance.now() - start) * 1000);
+      if (view) for (const message of view.messages) {
+        if (message.role === 'toolResult' && message.content[0].text.startsWith('[Nav Lens: exact duplicate grep ')) {
+          projected.add(message.toolCallId);
+        }
+      }
     }
     const start = performance.now();
     await app.flush();

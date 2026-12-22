@@ -81,6 +81,16 @@ for (const parallel of [false, true]) {
   });
 }
 
+for (const kind of ['stored whole', '1000 B']) {
+  test(`Cut (${kind}) is never a complete grep or a safe companion`, () => {
+    const cut = `${text}\nCut, ${kind}. Call ctx_search({queries:[""], source:"fixture"})`;
+    unchanged([calls(grep('a')), result('a', cut), calls(grep('b')), result('b', cut)]);
+    const read = { type: 'toolCall', name: 'read', id: 'r', arguments: { path: 'a.ts' } };
+    unchanged([calls(grep('a')), result('a'), calls(grep('b'), grep('c'), read), result('b'), result('c'),
+      { ...result('r', cut), toolName: 'read', details: {} }]);
+  });
+}
+
 for (const [reason, change] of [
   ['different arguments', (call) => { call.arguments.pattern = 'Price'; }],
   ['changed match', (_, r) => { r.content[0].text = text.replace('prices[7]', 'prices[8]'); }],

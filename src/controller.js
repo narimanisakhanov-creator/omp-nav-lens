@@ -1,5 +1,8 @@
 import { createHash } from 'node:crypto';
-import { createStats } from './stats.js';
+import { createStats, lspLanguage, lspOperationKey } from './stats.js';
+import { allowsIndexRetry, createAdaptive } from './adaptive.js';
+import { lspOperation, outcome } from './outcomes.js';
+import { measurement, windowMs } from './feedback.js';
 import { project, queryKey, repeatRejection } from './projection.js';
 import { fileRevision } from './revision.js';
 import { openStore } from './store.js';
@@ -18,7 +21,9 @@ function resultTag(key, text, result) {
 const family = id => FAMILIES.find(key => id?.toLowerCase().includes(key)) ?? 'other';
 const supported = ctx => ctx.agent.kind === 'main' && ctx.model?.api === 'openai-completions';
 const advisor = ctx => ctx.agent?.id === 'advisor' && ctx.agent.kind === 'sub' && ctx.agent.name === 'advisor';
-const modes = ['assist', 'observe', 'off'];
+const modes = ['assist', 'adaptive', 'observe', 'off'];
+const subject = ctx => digest(ctx.sessionManager.getSessionId(), ctx.agent.kind, ctx.agent.id, ctx.cwd,
+  ctx.model?.provider, ctx.model?.api, ctx.model?.id);
 const actions = ['status', 'report', 'today', 'week', 'health', 'help', 'export'];
 const day = () => new Date().toISOString().slice(0, 10);
 const queueLimit = 1024;
@@ -34,22 +39,87 @@ function remember(map, key, value) {
 }
 
 // State belongs to one OMP binding. Never reconstruct call counts from history.
-export function controller({ dir, host, retention, disabled, activeTools }) {
+export function controller({ dir, host, retention, disabled, activeTools, toolInfo }) {
   const store = disabled ? null : openStore(dir, { retention });
   const observed = new Map(), searches = new Map(), pendingRepeats = new Map();
   let mode = disabled ? 'off' : 'observe', stats = createStats(), totals = {}, snapshot;
   let session, stamp, checked, error, lastCheck, week, pending = [], batch, writing, timer;
   let ready, probe, logging, stopped = false, generation = 0;
+  const clocks = new Map();
+  let requestedMode = mode, reason = disabled ? 'disabled' : 'default', adaptive, lastStrategies, owner;
+  let usage, single, taskStarted = false, continuing = false, epoch = 0;
+  const hintBudget = { used: 0 };
 
-  function stopAssist() {
+  function leaveAdaptive(why) {
+    if (!adaptive) return;
+    const current = adaptive, row = {};
+    adaptive = undefined;
+    const source = owner;
+    owner = undefined;
+    reason = why;
+    mode = 'observe';
+    clearSearches();
+    snapshot = undefined;
+    lastStrategies = current.finish(performance.now(), row);
+    for (const strategy of Object.values(lastStrategies)) {
+      strategy.state = 'measure'; strategy.reason = why;
+    }
+    if (Object.keys(row).length && queueRoom() > 0) {
+      enqueue(digest(session, epoch, stamp, 'finish'), row, { agent: { kind: 'main' } }, source);
+    }
+  }
+  function stopAssist(why = 'safety') {
+    if (mode === 'adaptive') leaveAdaptive(why);
     if (mode !== 'assist') return;
     mode = 'observe';
+    reason = why;
     snapshot = undefined;
     clearSearches();
   }
+  function checkSubject(ctx) {
+    if (adaptive && (!supported(ctx) || owner.key !== subject(ctx))) leaveAdaptive('changed');
+  }
+  function begin(ctx) {
+    try {
+      if (!allowed(ctx)) return;
+      checkSubject(ctx);
+      if (continuing) { continuing = false; return; }
+      if (taskStarted) leaveAdaptive('changed');
+      hintBudget.used = 0;
+      stamp = usage = single = undefined;
+      if (!adaptive && requestedMode === 'adaptive' && reason === 'taskEnded') {
+        requestedMode = mode; reason = 'default'; lastStrategies = undefined;
+      }
+      taskStarted = true;
+      clocks.clear();
+    } catch { handlerError(ctx); }
+  }
+  function end(event, ctx) {
+    try {
+      if (event?.willContinue || event?.awaitingAsyncWork) {
+        continuing = true;
+        return;
+      }
+      generation++;
+      leaveAdaptive('taskEnded');
+      taskStarted = continuing = false;
+      stamp = usage = single = undefined;
+      hintBudget.used = 0;
+      clocks.clear();
+      flush();
+    } catch { handlerError(ctx); }
+  }
+  function call(event, ctx) {
+    try {
+      if (!allowed(ctx) || event.parentToolCallId || !event.toolCallId) return;
+      checkSubject(ctx);
+      if (clocks.size >= 64) clocks.delete(clocks.keys().next().value);
+      clocks.set(event.toolCallId, performance.now());
+    } catch { handlerError(ctx); }
+  }
   function fault(code) {
     snapshot = undefined;
-    stopAssist();
+    stopAssist('fault');
     if (disabled || error === code) return;
     error = safeCode(code);
     logging = healthLog(dir, error).catch(() => { /* An unwritable root can only be reported in memory. */ });
@@ -60,7 +130,11 @@ export function controller({ dir, host, retention, disabled, activeTools }) {
   }
   function reset(changeMode) {
     generation++;
+    leaveAdaptive('reset');
     if (changeMode && mode !== 'off') mode = 'observe';
+    clocks.clear(); continuing = false; usage = single = lastStrategies = undefined;
+    if (changeMode) { taskStarted = false; hintBudget.used = 0; }
+    requestedMode = mode; reason = disabled ? 'disabled' : changeMode ? 'default' : 'reset';
     stats = createStats(); totals = {}; stamp = undefined; snapshot = undefined;
     clearSearches();
   }
@@ -83,7 +157,20 @@ export function controller({ dir, host, retention, disabled, activeTools }) {
   const allowed = ctx => session && !stopped && mode !== 'off' && !advisor(ctx) && ['main', 'sub'].includes(ctx.agent?.kind);
   function message(msg, ctx) {
     try {
-      if (allowed(ctx) && msg.role === 'assistant') stamp = msg.timestamp;
+      if (!allowed(ctx) || msg.role !== 'assistant') return;
+      checkSubject(ctx);
+      stamp = msg.timestamp;
+      if (!adaptive) return;
+      const n = msg.usage?.totalTokens;
+      usage = Number.isSafeInteger(n) && n > 0 ? n : undefined;
+      single = Array.isArray(msg.content) && msg.content.filter(p => p.type === 'toolCall').length === 1;
+      if (!Number.isFinite(stamp)) { leaveAdaptive('safety'); return; }
+      const row = usage ? { v5_usageKnown: 1, v5_usageTokens: usage } : {};
+      adaptive.accept(usage, performance.now(), row);
+      if (Object.keys(row).length) {
+        const id = digest(session, stamp, 'usage');
+        if (!observed.has(id)) { remember(observed, id, true); enqueue(id, row, ctx); }
+      }
     } catch { fault('HANDLER'); }
   }
   const queueRoom = () => queueLimit - pending.length - (batch?.length ?? 0);
@@ -102,7 +189,7 @@ export function controller({ dir, host, retention, disabled, activeTools }) {
   function acceptWeek(report) {
     week = report;
     if (report.publicationError) fault(report.publicationError);
-    if (mode === 'assist' && assess(report).regression) stopAssist();
+    if ((mode === 'assist' || adaptive) && assess(report).regression) stopAssist();
   }
   function flush() {
     if (writing || !store || (!batch && !pending.length)) return writing;
@@ -123,7 +210,8 @@ export function controller({ dir, host, retention, disabled, activeTools }) {
     if (!week || week.to !== day()) return true;
     if (!batch && !pending.length) return assess(week).regression;
     const totals = { ...week.totals };
-    const mainByMode = { observe: { ...week.mainByMode.observe }, assist: { ...week.mainByMode.assist } };
+    const mainByMode = { observe: { ...week.mainByMode.observe }, assist: { ...week.mainByMode.assist },
+      adaptive: { ...week.mainByMode.adaptive } };
     for (const rows of [batch, pending]) {
       if (!rows) continue;
       for (const row of rows) {
@@ -149,7 +237,8 @@ export function controller({ dir, host, retention, disabled, activeTools }) {
     try {
       if (!allowed(ctx)) return;
       const started = performance.now();
-      if (!event.toolCallId) return;
+      checkSubject(ctx);
+      if (!event.toolCallId) { leaveAdaptive('safety'); return; }
       const id = digest(session, stamp, event.parentToolCallId, event.toolCallId);
       if (observed.has(id)) {
         // A replay is free, but a reused ID must never lend its old revision to another result.
@@ -159,49 +248,86 @@ export function controller({ dir, host, retention, disabled, activeTools }) {
             prior.revision !== fileRevision(ctx.cwd, event.details))) {
           searches.delete(id);
           pendingRepeats.delete(id);
+          leaveAdaptive('safety');
         }
         return;
       }
       const metrics = stats.record(event, activeTools, ctx.agent.kind);
       remember(observed, id, true);
-      let pendingRepeat = false;
-      if (!event.parentToolCallId && event.toolName === 'grep' && ctx.agent.kind === 'main' && !metrics.errors) {
-        const rejection = repeatRejection(event, metrics);
+      let pendingRepeat = false, sample, target;
+      if (!event.parentToolCallId) {
+        const start = clocks.get(event.toolCallId);
+        clocks.delete(event.toolCallId);
+        const elapsedMs = start === undefined ? undefined : Math.round(started - start);
+        if (elapsedMs != null) { metrics.v5_timed = 1; metrics.v5_elapsedMs = elapsedMs; }
+        const status = outcome(event, metrics);
+        metrics[`v5_outcome_${status}`] = 1;
+        if (adaptive && ctx.agent.kind === 'main' && Number.isFinite(stamp)) {
+          const lsp = metrics.lsp && lspOperation(event);
+          sample = { event, stamp, cwd: ctx.cwd, now: started, elapsedMs, metrics, outcome: status,
+            usage: single ? usage : undefined, single,
+            language: lsp ? lspLanguage(lsp.args.file ?? lsp.details?.request?.file) : undefined,
+            operation: lsp ? lspOperationKey(lsp.args.action ?? lsp.details?.action) : undefined,
+            retryAllowed: !!lsp && status === 'timeout' && allowsIndexRetry(toolInfo?.()) };
+        }
+      }
+      if (!event.parentToolCallId && event.toolName === 'grep' && ctx.agent.kind === 'main') {
+        // A follow-up can be measured by query alone, never folded without a verified revision.
+        const key = sample && queryKey(event.input);
+        if (key) sample.grepQuery = digest(key);
+        const rejection = metrics.errors ? 'repeatIncomplete' :
+          repeatRejection(event, metrics) ?? (metrics.v5_outcome_success ? undefined : 'repeatIncomplete');
         if (rejection) {
           if (metrics.repeatResults) metrics[rejection] = 1;
         } else {
           // Snapshot at tool completion: doing this at context time would see only the latest revision.
           const revision = Number.isFinite(stamp) && fileRevision(ctx.cwd, event.details);
           if (revision) {
-            const tag = resultTag(queryKey(event.input), event.content[0].text, event);
-            const evicted = remember(searches, id, { id, revision, tag, mode, counted: false });
+            const tag = resultTag(key ?? queryKey(event.input), event.content[0].text, event);
+            const search = { id, revision, tag, mode, counted: false, acted: false, time: started };
+            if (sample) {
+              target = digest(key, revision);
+              search.target = target; search.bytes = metrics.bytes;
+              search.point = { ...measurement(sample, { key: target }), stamp };
+              if (searches.size >= 64) {
+                const oldest = searches.keys().next().value;
+                searches.delete(oldest); pendingRepeats.delete(oldest);
+              }
+            }
+            const evicted = remember(searches, id, search);
             if (evicted) pendingRepeats.delete(evicted);
             pendingRepeat = metrics.repeatResults;
           } else if (metrics.repeatResults) metrics.repeatNoPair = 1;
         }
       }
+      if (sample && adaptive) adaptive.record(sample, target);
       const row = enqueue(id, Object.assign(metrics, measured(started)), ctx);
       if (row && pendingRepeat) pendingRepeats.set(id, { day: row.day, mode: row.mode, family: row.family });
     } catch { handlerError(ctx); }
   }
   function context(messages, ctx) {
     try {
-      if (!allowed(ctx) || ctx.agent.kind !== 'main') return;
+      if (!allowed(ctx)) return;
+      checkSubject(ctx);
+      if (ctx.agent.kind !== 'main') return;
       const started = performance.now();
       // A veto applies even before a pair exists. Finish attributing pending repeats
       // to their original events without admitting any of them as fold evidence.
-      const vetoed = mode === 'assist' && (!supported(ctx) || veto());
+      const vetoed = (mode === 'assist' || mode === 'adaptive') && (!supported(ctx) || veto());
       const canPair = searches.size >= 2;
-      if (!canPair && !pendingRepeats.size) {
+      if (!canPair && !pendingRepeats.size && !adaptive?.hasHints()) {
         if (vetoed) stopAssist();
         return;
       }
-      const assist = canPair && !vetoed && mode === 'assist' && !error && checked?.compatible === true;
+      const acting = !vetoed && !error && checked?.compatible === true;
+      const adapt = acting && adaptive;
+      let assist = canPair && acting && mode === 'assist';
       const searchId = (timestamp, callId) => digest(session, timestamp, undefined, callId);
       function eligible(timestamp, callId, key, text, result) {
         if (!canPair || vetoed) return;
         const search = searches.get(searchId(timestamp, callId));
-        if (search?.mode === mode && search.tag === resultTag(key, text, result)) return search;
+        if (search?.mode === mode && (!adapt || started - search.time <= windowMs) &&
+            search.tag === resultTag(key, text, result)) return search;
       }
       let presented;
       function noteResult(timestamp, callId, key, text, candidate, result) {
@@ -211,20 +337,35 @@ export function controller({ dir, host, retention, disabled, activeTools }) {
         if (!candidate && searches.get(id)?.tag !== resultTag(key, text, result)) return;
         (presented ??= new Map()).set(id, candidate ? 'repeatCandidate' : 'repeatNoPair');
       }
-      const view = project(messages, assist, eligible, pendingRepeats.size ? noteResult : undefined);
-      // Do not charge a fold that cannot be returned because the queue is full.
-      if (assist) {
+      const row = {};
+      let verified;
+      function current(result, revision) {
+        verified ??= new Map();
+        if (!verified.has(revision)) verified.set(revision, fileRevision(ctx.cwd, result.details) === revision);
+        return verified.get(revision);
+      }
+      const view = project(messages, assist || !!adapt, eligible, pendingRepeats.size ? noteResult : undefined,
+        adapt ? current : undefined);
+      // Reserve all necessary rows before committing to any intervention.
+      if (assist || adapt) {
         let room = queueRoom() - 1;
-        for (const hit of view.matches) if (!searches.get(hit.id).counted) room--;
+        for (const hit of view.matches) {
+          const search = searches.get(hit.id);
+          if (!search.counted || !search.acted) room--;
+        }
         if (room < 0) { fault('QUEUE'); snapshot = undefined; return; }
       }
-      if (canPair) snapshot = { duplicates: view.duplicates, bytes: view.bytes, folded: view.messages !== messages };
+      if (adapt) assist = adaptive.projection(view.matches, searches, row);
+      const hint = adapt && adaptive.hint(messages, stamp, started, row);
+      if (canPair) snapshot = { duplicates: view.duplicates, bytes: view.bytes, folded: assist && view.messages !== messages };
       for (const hit of view.matches) {
         const search = searches.get(hit.id);
-        if (search.counted) continue;
+        if (search.counted && (!assist || search.acted)) continue;
+        const first = !search.counted;
         search.counted = true;
-        enqueue(digest(hit.id, 'projection'), { candidates: 1, possibleBytes: hit.bytes,
-          folds: Number(assist), savedBytes: assist ? hit.bytes : 0 }, ctx);
+        search.acted = assist;
+        enqueue(digest(hit.id, first ? 'projection' : 'admission'), { candidates: Number(first),
+          possibleBytes: first ? hit.bytes : 0, folds: Number(assist), savedBytes: assist ? hit.bytes : 0 }, ctx);
       }
       // Charge the original UTC day, mode and family even after a veto or model
       // switch. Never spend the last hook slot at the expense of a fold.
@@ -234,23 +375,36 @@ export function controller({ dir, host, retention, disabled, activeTools }) {
       }
       if (vetoed) stopAssist();
       // Account for handler work once per actual tool batch, not per replayed suffix.
-      if (canPair && stamp != null) {
+      if ((canPair || adapt) && stamp != null) {
         const key = digest(session, stamp, 'context');
         if (!observed.has(key)) {
           remember(observed, key, true);
-          enqueue(key, measured(started), ctx);
+          if (adapt && assist) row.v5_projectionBytes = view.bytes;
+          enqueue(key, Object.assign(row, measured(started)), ctx);
+        } else if (hint || row.v5_grep_actions) {
+          fault('HANDLER'); return;
         }
       }
-      if (assist && snapshot.folded && !error) return { messages: view.messages };
+      if (error || (adapt && !adaptive)) return;
+      const output = assist ? view.messages : messages;
+      if (hint) return { messages: [...output, hint] };
+      if (output !== messages) return { messages: output };
     } catch { handlerError(ctx); }
   }
   async function command(request, ctx, language = 'ru') {
     let action = request === 'doctor' ? 'health' : request;
     const change = modes.includes(action) || action === 'reset';
     const token = change ? ++generation : generation;
-    if (!disabled && (action === 'off' || action === 'observe')) {
-      if (mode !== action) { snapshot = undefined; clearSearches(); }
-      mode = action;
+    if (!disabled && change) {
+      leaveAdaptive(action === 'reset' ? 'reset' : 'changed');
+      if (action === 'reset') reset(false);
+      else {
+        requestedMode = action;
+        reason = action === 'adaptive' ? 'waiting' : 'default';
+        lastStrategies = undefined;
+        if (action !== mode) { snapshot = undefined; clearSearches(); clocks.clear(); }
+        if (action !== 'assist') mode = action === 'adaptive' ? 'observe' : action;
+      }
     }
     await ready;
     await flush();
@@ -268,7 +422,18 @@ export function controller({ dir, host, retention, disabled, activeTools }) {
     const decision = assess(week ?? {}, language);
     if (decision.regression) stopAssist();
     if (token === generation && !stopped && !disabled) {
-      if (action === 'reset') reset(false);
+      if (action === 'adaptive') {
+        if (!supported(ctx) || checked?.version !== '19.8.8' || !checked.compatible || !ctx.cwd || error || veto()) {
+          warning = error ?? 'INCOMPATIBLE';
+          reason = error ? 'fault' : decision.regression ? 'safety' : 'unsupported';
+        } else {
+          owner = { key: subject(ctx), family: family(ctx.model.id), mode: 'adaptive' };
+          stamp = usage = single = undefined;
+          adaptive = createAdaptive(hintBudget);
+          epoch++;
+          reason = 'consent'; mode = 'adaptive';
+        }
+      }
       if (action === 'assist') {
         if (!supported(ctx) || !checked?.compatible || error || veto()) {
           warning = error ?? 'INCOMPATIBLE';
@@ -282,13 +447,20 @@ export function controller({ dir, host, retention, disabled, activeTools }) {
     }
     if (change) action = 'status';
     if (!actions.includes(action)) action = 'help';
-    return { action, language, mode, totals, snapshot, decision, report, exported, error: warning ?? error,
+    return { action, language, mode, requestedMode, adaptive: { reason,
+      strategies: adaptive?.summary(performance.now()) ?? lastStrategies }, totals, snapshot, decision, report, exported, error: warning ?? error,
       disabled, version: checked?.version ?? '?', lastCheck };
   }
   async function close() {
     stopped = true;
+    leaveAdaptive('taskEnded');
     try { await ready; await flush(); await store?.close(); } catch (e) { fault(e?.code); }
     await logging;
   }
-  return { start, result, message, context, reset, compact() { snapshot = undefined; }, flush, fault, command, close };
+  function compact() {
+    generation++;
+    leaveAdaptive('compact');
+    snapshot = undefined;
+  }
+  return { start, begin, end, call, result, message, context, reset, compact, flush, fault, command, close };
 }

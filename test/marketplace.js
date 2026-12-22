@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { inspect, isolated } from './discovery.js';
+import { linkedReads } from './rig.js';
 
 const owner = 'narimanisakhanov-creator';
 const name = 'omp-nav-lens';
@@ -139,6 +140,13 @@ try {
   assert.match(notices[0], /Мониторинг: работает/);
   assert.match(notices[1], /Nav Lens · observe · current session/);
   assert.match(notices[2], /Monitoring: active/);
+  const run = await linkedReads(root, { home, options, cli }, true);
+  assert.equal(run.results.length, 2);
+  assert.ok(run.results.every(r => !r.isError && r.result.content[0].text.includes('item = 42')));
+  assert.equal(run.measurements.at(-1).advisory,
+    'Nav Lens: read result #1 is still visible and unchanged. Reuse it unless a fresh check is required.');
+  assert.match(run.notices.at(-1), /^Nav Lens · observe ·/);
+  assert.equal(run.weekly.totals.calls, 2);
   await checkInstalled();
   cli('plugin', 'uninstall', id, '--scope', 'user');
   await empty();

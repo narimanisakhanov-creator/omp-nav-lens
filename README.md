@@ -8,13 +8,13 @@
 
 **Did OMP send the same search result twice?** Run `/nav-lens report` after navigating code. See successful calls, errors, exact `grep` duplicates and the difference between bytes you *could* fold and bytes you *did* fold. Measurements stay local.
 
-**First run (0.4.0):** [install one copy](#install-on-windows), restart OMP, then enter `/nav-lens en` and `/nav-lens health`. Expect **`observe` · Monitoring: active**. No earlier history is imported. A fresh report can be empty.
+**First run (0.5.0):** [install one copy](#install-on-windows), restart OMP, then enter `/nav-lens en` and `/nav-lens health`. Expect **`observe` · Monitoring: active**. No earlier history is imported. A fresh report can be empty.
 
-`observe` never changes the model input. Opt-in `assist` replaces only a later eligible duplicate with a short marker in outgoing context. Both searches still run. OMP keeps the full history. No tool blocking, extra model instructions or claims about task quality or cash savings.
+`observe` never changes the model input. Opt-in `assist` replaces only a later eligible duplicate with a short marker in outgoing context. Both searches still run. OMP keeps the full history. Neither mode sends hints. For one task with next-step advice, opt into `adaptive` below.
 
 ## Demo
 
-These are historical examples. In 0.4.0 the marker includes the query and scope, and stricter checks can keep both results in full. Use `npm run paired` to measure the current build.
+These are historical examples. Since 0.4.0 the marker includes the query and scope, and stricter checks can keep both results in full. Use `npm run paired` to measure the current build.
 
 **A real code question: when does `assist` revert to `observe`?** In two separate OMP 19.7.1 profiles we searched for `mode` in [Nav Lens's own controller](https://github.com/narimanisakhanov-creator/omp-nav-lens/blob/14b99a39f55c35184bc870a7494a51197c16eecb/src/controller.js), read the policy and controller lines 190–211, then repeated the search to review the transitions. The complete result had 23 matches and occupied 1,759 bytes. A 68-byte marker leaves 1,691 bytes of potential reduction.
 
@@ -39,17 +39,17 @@ Source: Nav Lens 0.2.1 on OMP 19.6.1, in an isolated profile. An in-process scri
 
 ## Install on Windows
 
-**Choose one route.** Check `omp --version`, `omp plugin list` and the command list first. Never combine Marketplace, `plugin link` and `-e`. Nav Lens 0.4.0 targets standalone OMP **19.8.8** on Windows and retains 19.6.0, 19.6.1, 19.7.1 and 19.8.6. Unknown builds cannot enable `assist`. No third-party runtime dependencies, web server or separate account required.
+**Choose one route.** Check `omp --version`, `omp plugin list` and the command list first. Never combine Marketplace, `plugin link` and `-e`. Nav Lens 0.5.0 targets standalone OMP **19.8.8** on Windows and retains 19.6.0, 19.6.1, 19.7.1 and 19.8.6. Unknown builds cannot enable `assist`. No third-party runtime dependencies, web server or separate account required.
 
 ### Manual install or update
 
 Download the `.tgz` and `SHA256SUMS` from the **same** [GitHub release](https://github.com/narimanisakhanov-creator/omp-nav-lens/releases/latest). Substitute the downloaded filename below:
 
 ```powershell
-Get-FileHash .\omp-nav-lens-0.4.0.tgz -Algorithm SHA256
+Get-FileHash .\omp-nav-lens-0.5.0.tgz -Algorithm SHA256
 ```
 
-Compare the hash against the matching line in `SHA256SUMS` **before** extracting. In an empty permanent directory run `tar -xzf omp-nav-lens-0.4.0.tgz`, then enter `package`. For development, verify the `-source.zip` instead and open its extracted root. Check that `package.json` and `src/index.js` exist. For a one-off trial run `omp -e .` there **before** linking.
+Compare the hash against the matching line in `SHA256SUMS` **before** extracting. In an empty permanent directory run `tar -xzf omp-nav-lens-0.5.0.tgz`, then enter `package`. For development, verify the `-source.zip` instead and open its extracted root. Check that `package.json` and `src/index.js` exist. For a one-off trial run `omp -e .` there **before** linking.
 
 1. Run `omp --version` and `omp plugin list`. Check `/nav-lens` is not already registered. Verify the actual destination `~/.omp/plugins/node_modules/omp-nav-lens` in the active profile is absent, including broken links: `plugin list` alone cannot detect an orphan. **Link replaces existing targets.** Do not link two copies or use `-e` after linking.
 2. In that directory run `omp plugin link .`. This is a per-user link (a junction on Windows), not a copy. Do not edit the installed directory in place.
@@ -85,12 +85,25 @@ Restart OMP after either operation. Run `/nav-lens en`, then `/nav-lens health`:
 | `health` / `doctor` | Host check, storage, overhead, decision or error code |
 | `export` | Replace the local, aggregate-only `export.json`; no upload |
 | `observe`, `assist`, `off` | Passive, opt-in folding or pause in this binding |
-| `reset`, `help` | Clear live counters only or show help |
+| `adaptive` | Next-step advice and verified duplicates for one task |
+| `reset`, `help` | Reset live counters and adaptive consent, or show help |
 | `en`, `ru` | Switch command messages in this OMP instance and show status without changing mode |
 
-From 0.3.0, `NAV_LENS_LANG=en` or `NAV_LENS_LANG=ru` before launch sets the initial language. Otherwise Nav Lens follows `LC_ALL`, `LC_MESSAGES`, `LANG`, then the system locale (Russian for `ru`, English otherwise). The command list description uses the startup language. No language preference is written to disk; stored JSON retains its existing schema and Russian decision reason.
+From 0.3.0, `NAV_LENS_LANG=en` or `NAV_LENS_LANG=ru` before launch sets the initial language. Otherwise Nav Lens follows `LC_ALL`, `LC_MESSAGES`, `LANG`, then the system locale (Russian for `ru`, English otherwise). The command list description uses the startup language. No language preference is written to disk; new numeric fields have a separate JSON section.
 
 `off` is not a global preference: subagent factories are independent. Set `NAV_LENS_DISABLED=1` before launching OMP to prevent all Nav Lens storage and processing in that process and inheriting children, or disable the plugin. `NAV_LENS_RETENTION_DAYS` accepts 1–365, default 30. Use the same retention across processes sharing the home; a shorter window prunes earlier. The store is **per OS home**, not per OMP profile.
+
+## One task with adaptive
+
+On standalone OMP 19.8.8 with `openai-completions`, run `/nav-lens adaptive` **before** a task. For example, look up usages of a renamed function and check the paths that failed. Then run `/nav-lens week`. The report separates proposed changes, applied changes, guard rejections, unknown outcomes and hint bytes. A new task starts in observe; switching session, branch, project, model, compacting or resetting also ends consent. Use `/nav-lens observe` immediately for unmodified input, or `/nav-lens off` to stop collection here.
+
+- **Search.** Two different verified duplicate occurrences must be present in the same request. The assist checks still apply. A short query marker replaces only the repeated text, never the first result or the saved history.
+- **Read, retry and LSP.** After a redundant full read, a hint can point at the visible original. Repeated failures can prompt a path, schema or status check. An uncertain change prompts verification, not another write. Recent evidence can identify a symbol occurrence, a missing server for this file, or an indexing timeout. A cold server list is not proof. Only a read-only default 20 s lookup with confirmed indexing and a sufficient host cap can trigger a suggestion to retry once at 60 s.
+- **Delegation.** Only visible task batches count. Overlapping owners can receive a suggestion to split responsibilities. Recommendations about single or separate owners require three earlier comparable, measured rounds including child work, waiting and the coordinator's review response. Missing usage is unknown. Nav Lens never starts, cancels or reroutes an agent.
+
+Hints are fixed English text for the next model request **after** execution, not commands or tool blocks. At most one per request, four per task and 240 UTF-8 bytes each. A repeated cause for the same target needs fresh evidence. Two matching signals are required; silence is not success. Feedback compares at most 16 matched outcomes in 120 seconds. Two unresolved repeats or a regression across at least three pairs (errors, empty replies, calls, bytes or tokens over +10%, or p95 over +25% and +5 ms) pause that strategy. Recovery needs 60 seconds and three distinct new successes. Global safety vetoes still apply. The report distinguishes tool latency from handler time. Usage and text counters are not an invoice or proof of a better answer.
+
+**Rollback.** For behavior only, use `/nav-lens observe`. To revert the package, close OMP, verify the [0.4.0 archive](https://github.com/narimanisakhanov-creator/omp-nav-lens/releases/tag/v0.4.0) against its `SHA256SUMS` and extract it to a new permanent directory. Remove just this plugin with `omp plugin uninstall omp-nav-lens` (Marketplace: use `omp-nav-lens@omp-nav-lens`), run `omp plugin link .` from the extracted package and restart. Verify one command and observe with `/nav-lens health`. Keep the data directory. Older readers group adaptive work with assist and do not show the new counters.
 
 ## What runs automatically
 
@@ -98,7 +111,7 @@ From 0.3.0, `NAV_LENS_LANG=en` or `NAV_LENS_LANG=ru` before launch sets the init
 
 `tool_result` observes completed executions, not proposed or blocked calls. Direct calls and executed mounted commands count as operations; a bash wrapper counts once too. Nested Eval calls are separate and do not inflate text bytes. Direct UTF-8 bytes exclude media. A mounted LSP action can fail even with shell exit 0. Active LSP tools, empty navigation and visible server failures are different signals. No LSP call is not a violation. Source-shaped paths and noisy searches are heuristics. Neither model IDs nor names of unknown tools are stored. Repeat fingerprints are limited to 256 recent successful read/grep queries in memory. A repeated range is not necessarily waste.
 
-`message_end` provides an assistant timestamp to scope call IDs that providers may reuse. Results are attributed to main or sub bindings; advisor is excluded. No history is imported. A bounded in-memory ledger and a durable event key reject duplicates. A `context` pass recomputes eligibility from the current messages and counts each newly observed candidate once, not once per resend. Ambiguous/missing identifiers can undercount; there is no universal exactly-once ID in OMP. Session transitions reset the live view, compaction clears the snapshot, and `/clear` and `reset` preserve the mode. No custom entries are appended to OMP history.
+`message_end` provides an assistant timestamp to scope call IDs that providers may reuse. Results are attributed to main or sub bindings; advisor is excluded. No history is imported. A bounded in-memory ledger and a durable event key reject duplicates. A `context` pass recomputes eligibility from the current messages and counts each newly observed candidate once, not once per resend. Ambiguous/missing identifiers can undercount; there is no universal exactly-once ID in OMP. Session transitions reset the live view, compaction clears the snapshot, and `/clear` and `reset` preserve all modes except adaptive. No custom entries are appended to OMP history.
 
 SQLite is provided by the runtime, with transactional updates across processes and a 32 MiB database cap. No remote collector. Under `~/.omp-nav-lens/`: `nav-lens.sqlite`, `daily-YYYY-MM-DD.json`, `weekly-YYYY-MM-DD.json` (Monday), optional `export.json` and bounded `health.json` for faults. Do not share the DB. Reports are updated for data-bearing periods when batches flush (one-shot delay, batch threshold, agent end, command, shutdown). A fresh session checks for pending work, including after sleep. Idle days trigger no timer, report or charge. A forced exit can lose unflushed work; shutdown has a two-second host budget. Storage failures stop optimization, may drop measurements and remain visible in health. Keep a damaged store intact for private diagnosis. See [SECURITY.md](SECURITY.md).
 
@@ -107,11 +120,11 @@ SQLite is provided by the runtime, with transactional updates across processes a
 Before folding, Nav Lens checks **both** completed searches. A matching byte count is never enough:
 
 - The pattern, path (including globs, exclusions and ranges), case, ignore settings, pagination, effective scope, matched files and full text must agree. Unknown options, missing data and partial results stay verbatim. An edit, rename tool or other non-read-only batch breaks the chain.
-- To catch changes even outside the displayed lines, both modes fingerprint matched source files at tool completion. Only regular files under the working directory are eligible, at most 16 files and 256 KiB combined per search. If Nav Lens cannot verify the revision, it keeps the result. This is a local snapshot, not an atomic lock on the working tree.
+- To catch changes even outside the displayed lines, all collecting modes fingerprint matched source files at tool completion. Only regular files under the working directory are eligible, at most 16 files and 256 KiB combined per search. If Nav Lens cannot verify the revision, it keeps the result. This is a local snapshot, not an atomic lock on the working tree.
 - Searches recognized as security, authentication, permissions, policy, configuration or runtime flags stay verbatim. This is a heuristic, not a security boundary. Use `observe` when every byte must be preserved.
 - A marker includes the original pattern, target and explicit search options as escaped JSON. An oversized marker is not used. If the controller fails, OMP gets its original messages, not a placeholder. No query or file fingerprint goes into the reports.
 
-No model hints. No Read rewriting: OMP already owns cache-aware `compaction.supersedeReads`, stale-result pruning and Spotlight. No changes to code edits, MCP, LSP, approvals, model routing or cache warming. A projection only considers the same search options and byte-identical single text block, 768–16,384 UTF-8 bytes, positive complete code matches. It rejects ambiguous batches, truncation, changed tags, errors and non-code. A non-read-only batch or non-dialog boundary breaks the chain. Only new, observed main calls are eligible on the **openai-completions** API with a verified host version. This is not a guarantee about every endpoint's later transport transformations. The original tool response remains available to OMP. Switching mode may invalidate a cached prefix.
+No Read rewriting: OMP already owns cache-aware `compaction.supersedeReads`, stale-result pruning and Spotlight. No changes to code edits, MCP, LSP, approvals, model routing or cache warming. A projection only considers the same search options and byte-identical single text block, 768–16,384 UTF-8 bytes, positive complete code matches. It rejects ambiguous batches, truncation, changed tags, errors and non-code. A non-read-only batch or non-dialog boundary breaks the chain. Only new, observed main calls are eligible on the **openai-completions** API with a verified host version. This is not a guarantee about every endpoint's later transport transformations. The original tool response remains available to OMP. Switching mode may invalidate a cached prefix.
 
 On startup the standalone binary is checked with `--version`; unknown builds are observation-only. This is a compatibility gate, not a future-version integration test. Storage or extension failures, excessive handler time or an increased error share veto assist and revert manual optimization. Weekly screening requires 30 main sessions with code, 1,000 code observations, 100 eligible repeats and ≥2% potential net text bytes. After 100 handler samples the mean must stay ≤1 ms and at most 1% may exceed 5 ms. Error share must not rise once each mode has ≥100 operations. These are conservative screening thresholds, not a causal model. Promotion also needs ≥2% positive full-scenario token effect, zero false folds, no information loss and independently verified non-inferior task quality. Those labels are unavailable in telemetry: **no automatic promotion**. No self-update or scheduled generation.
 
@@ -119,7 +132,7 @@ The version probe checks the installed standalone executable once per process, n
 
 ## Reproduce the evidence from source
 
-`npm run paired` compares full serialized requests in isolated `observe` and `assist` sessions with predetermined labels. It checks the calls, original history, repeated presentations, missing originals, false folds and local reports. The fixtures include errors and a task boundary. Offline counts cover the complete request JSON, not actual billing or model quality.
+`npm run paired` compares full serialized requests in isolated sessions without the extension and with `observe`, `assist` and `adaptive` with predetermined labels. It checks the calls, original history, repeated presentations, missing originals, false folds and local reports. The fixtures include errors and a task boundary. Offline counts cover the complete request JSON, not actual billing or model quality.
 
 Use Node.js 26 and OMP in PATH. `npm test` covers domain, concurrency and failure cases. `npm run proof` uses fresh real OMP processes and an isolated, scripted loopback HTTP provider. To include preinstalled TypeScript and Python language servers in PowerShell, set `$env:NAV_LENS_TYPESCRIPT='1'` and `$env:NAV_LENS_PYTHON='1'` for the process. `npm run bench` compares provider input and runs a separate synthetic overhead probe. No actual user history is used in tests.
 

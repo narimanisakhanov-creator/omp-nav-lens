@@ -40,7 +40,7 @@ function increment(metrics, key) {
   metrics[key] = (metrics[key] ?? 0) + 1;
 }
 
-function failed(result) {
+export function failed(result) {
   return result?.isError === true || result?.success === false ||
     (typeof result?.exitCode === 'number' && result.exitCode !== 0);
 }
@@ -54,7 +54,7 @@ function count(metrics, tool, error) {
   }
 }
 
-function language(file) {
+export function lspLanguage(file) {
   if (typeof file !== 'string' || !file || file === '*') return 'lspLangUnknown';
   file = file.replace(/:[\d,+-]+$/, '');
   if (/\.[cm]?tsx?$/i.test(file)) return 'lspLangTS';
@@ -62,6 +62,11 @@ function language(file) {
   if (/\.pyi?$/i.test(file)) return 'lspLangPython';
   if (/\.ps(?:1|m1|d1)$/i.test(file)) return 'lspLangPS';
   return 'lspLangOther';
+}
+
+export function lspOperationKey(action) {
+  const key = typeof action === 'string' ? `lspOp_${action}` : '';
+  return Object.hasOwn(OPERATIONS, key) ? key : 'lspOp_other';
 }
 
 function failureReason(content, missing) {
@@ -80,9 +85,8 @@ function lookup(metrics, action, error, useless, content, file) {
   const missing = content?.some(block => block.type === 'text' && unavailable.test(block.text));
   if (error) {
     increment(metrics, failureReason(content, missing));
-    increment(metrics, language(file));
-    const operation = typeof action === 'string' ? `lspOp_${action}` : '';
-    increment(metrics, Object.hasOwn(OPERATIONS, operation) ? operation : 'lspOp_other');
+    increment(metrics, lspLanguage(file));
+    increment(metrics, lspOperationKey(action));
   }
   if (missing) increment(metrics, 'lspUnavailable');
   else if (nav && !error && (useless || content?.every(block => block.type === 'text' && emptyNavigation.test(block.text)))) {
@@ -110,8 +114,14 @@ function singleCommand(trace) {
   return ended;
 }
 
-function mounted(metrics, commands, content, trace) {
-  for (const command of commands) {
+// Combined shell output cannot be attributed to individual commands.
+export function mountedContent(command, details, content) {
+  if (Array.isArray(command.inner?.content)) return command.inner.content;
+  if (details.toolCommands.length === 1 && Array.isArray(content) && content.length && singleCommand(details.trace)) return content;
+}
+
+function mounted(metrics, details, content) {
+  for (const command of details.toolCommands) {
     if (command.mode !== 'execute') continue;
     const { inner, args } = command;
     const tool = tools.get(command.tool) ?? 'other';
@@ -120,9 +130,7 @@ function mounted(metrics, commands, content, trace) {
     count(metrics, tool, error);
     if (tool === 'codegraph' || tool === 'ast' || tool === 'lsp' && navigation.has(inner?.action ?? args?.action)) metrics.code = 1;
     if (tool === 'lsp') {
-      // Combined shell output cannot be attributed to individual commands.
-      const output = Array.isArray(inner?.content) ? inner.content :
-        commands.length === 1 && content?.length && singleCommand(trace) ? content : undefined;
+      const output = mountedContent(command, details, content);
       lookup(metrics, inner?.action ?? args?.action, error, inner?.useless || command.useless, output,
         args?.file ?? inner?.request?.file);
     }
@@ -165,7 +173,7 @@ export function createStats() {
       digest?.update(`${size}:`).update(block.text);
     }
     metrics.bytes = metrics[`${tool}Bytes`] = bytes;
-    if (tool === 'bash' && Array.isArray(details?.toolCommands)) mounted(metrics, details.toolCommands, content, details.trace);
+    if (tool === 'bash' && Array.isArray(details?.toolCommands)) mounted(metrics, details, content);
     if (tool === 'lsp') lookup(metrics, input?.action ?? details?.action, error, event.useless || details?.useless,
       content, input?.file ?? details?.request?.file);
     if (error) return metrics;
